@@ -1,4 +1,68 @@
-# Felwood Bridge для Tabby 1.0.238
+# Felwood Bridge for Tabby 1.0.238
+
+[Русский](#русский)
+
+These notes record the original design, prototype and acceptance plan. For the released interface, see the [feature guide](FEATURES.md).
+
+## Design
+
+A Felwood Bridge tab contains two panes. Each pane selects a Tabby profile and owns its SSH connection and current directory. The Mac reads SFTP blocks from one session and writes them to the other. The source server needs no access to the destination. Tabby authenticates and verifies host keys on the Mac. The plugin creates no intermediate local file during copying. macOS manages swap independently.
+
+## Development environment and build
+
+Initial investigation used macOS 27.2.1 arm64, Tabby 1.0.238 in /Applications, Git 2.54.0, Command Line Tools and OpenSSH 10.5p1. The original development PATH exposed Node 24.22.3 and pnpm, but lacked npm, yarn, tsc and brew. The project directory started empty.
+
+The initial plan selected project-local Node 22.x arm64 and Yarn Classic 1.22.x based on upstream CI. The Tabby release lockfile specifies Angular 15.2.10, RxJS 7.8.2, TypeScript 4.9.5, webpack 5.110.3, webpack-cli 5.1.4, ts-loader 9.6.2 and Electron 43.7.0. Build against the installed SDK or the matching release tag. The installed tabby-core and tabby-ssh manifests report 1.0.231-nightly.0 although the app reports 1.0.238. At runtime the host supplies Angular, RxJS, Tabby packages and native russh. The [README](README.md) gives the npm build commands used for the released plugin.
+
+The official Clippy plugin illustrates the package entry point, tabby-plugin keyword and default NgModule export. Clippy’s dependencies target Angular 12. The bundled Linkifier plugin shows provider registration for this release. TABBY_PLUGINS enables local development in a separate app instance. [Upstream guide](https://github.com/Eugeny/tabby/blob/v1.0.238/HACKING.md) · [Clippy](https://github.com/Eugeny/tabby-clippy) · [Linkifier](https://github.com/Eugeny/tabby/blob/v1.0.238/tabby-linkifier/src/index.ts) · [Release lockfile](https://github.com/Eugeny/tabby/blob/v1.0.238/yarn.lock)
+
+## Profiles and independent connections
+
+1. Use ProfilesService.getProfiles() and retain concrete SSH profiles with IDs. Copy the selected profile and its inherited options. Tabby’s openNewTabForProfile() uses getConfigProxyForProfile(). The plugin needs no direct access to private keys, the password vault or the configuration file.
+2. The initial prototype used an SSH tab per pane to retain Tabby’s host verification, password and MFA prompts. Set reuseSession and agentForward to false on the copy. Check forwarding separately for jump hosts. This prototype exposed two auxiliary tabs and could require shell access. SFTP-only servers require separate testing.
+3. Wait for authentication before taking sshSession from the returned SSHTabComponent. Handle login cancellation and tab closure. Verify different SSHSession objects even for the same profile, then call openSFTP() on each. SSHMultiplexerService.getSession() looks up existing sessions using a key that omits the profile ID. Calling openSFTP() twice on one session returns the same cached russh.SFTP.
+4. Tie each pane to its own transport. On disconnect, cancel affected work and keep the other pane available. Close only plugin-owned resources. SFTPSession exposes closed$ but no separate channel close method in this release. The prototype therefore used the transport lifecycle. The root of tabby-ssh does not export SSHSession. The initial design left standalone connections for further investigation.
+
+The installed tabby-ssh/src tree matched tag v1.0.238 at commit 54869e108aaa336fdd01bc4de5b160fd8feccf7b. [Profiles](https://github.com/Eugeny/tabby/blob/v1.0.238/tabby-core/src/services/profiles.service.ts) · [Connection setup](https://github.com/Eugeny/tabby/blob/v1.0.238/tabby-ssh/src/components/sshTab.component.ts) · [SFTP sessions](https://github.com/Eugeny/tabby/blob/v1.0.238/tabby-ssh/src/session/ssh.ts)
+
+## Transfer and failure handling
+
+The proposed transfer service takes two sessions and two remote POSIX paths in either direction. Open a regular source for reading and create a unique temporary destination file exclusively. Verify numeric open flags against the bundled russh version. Await each read and write before counting acknowledged bytes and reading again. Tabby requests up to 256 KiB per read. One active transfer bounds application memory to a block plus transport buffers.
+
+At EOF, compare bytes written with the source size, close the handles, and rename at the destination. The initial proposal skipped existing targets by default and called for testing a competing file created between the check and rename. Use a different publication mechanism if the server cannot protect that file. Tabby’s upload() removes existing targets before renaming, hence the custom open() loop. On failure or cancellation close handles in finally and attempt to remove only the incomplete file created by the transfer. Report its path if disconnection prevents confirmed cleanup. [Tabby file operations](https://github.com/Eugeny/tabby/blob/v1.0.238/tabby-ssh/src/session/sftp.ts)
+
+Traverse directories on demand with readdir and mkdir, including empty directories. Filter dot entries and names containing separators. The initial scope skipped symbolic links with a message and called for identifying special files before opening. Reject copying a directory into itself or its descendants, including different profiles for one host. Restrict operations when tree identity cannot be established reliably. Completed files survive cancellation. Permission and timestamp preservation were outside the initial content-copy guarantee.
+
+## Transport comparison
+
+| Property | Tabby SFTP | System scp -3 |
+| --- | --- | --- |
+| Route | Two Mac connections with application-controlled block size | Remote-to-remote through a local process with no intermediate SSD copy |
+| Credentials | Tabby profiles, login and trust prompts | OpenSSH configuration, agent and known_hosts. Tabby vault entries and profile IDs are not automatically used |
+| Browsing | Reuses the pane connections | Requires a separate browsing mechanism |
+| Progress and failure | Acknowledged bytes, cancellation between blocks, custom conflicts | Process status and diagnostics with less per-file control |
+| Directories and links | Plugin controls traversal | scp -r follows symbolic links |
+| Use | Primary prototype transport | Benchmark on two OpenSSH-accessible hosts |
+
+Use modern SFTP mode and explicit -3 for the baseline. The -R option moves execution to the source and requires authentication from that host. Disable ForwardAgent for measurements. [OpenSSH scp manual](https://man.openbsd.org/scp.1)
+
+## Original acceptance plan
+
+1. Build with local tools and load through TABBY_PLUGINS. Verify that Tabby opens the tab and injects its services without duplicating Angular.
+2. Add profile selection and listings. Test different profiles, the same profile twice, host-key refusal, reconnecting and disconnecting one side. Test MFA, jump hosts and shell-less servers separately if required.
+3. Copy in both directions and compare endpoint SHA-256 for empty and large files. Measure memory usage, check for local content files and benchmark scp -3 on the same pair.
+4. Add recursion, progress, cancellation and conflicts. Exercise empty directories, links, Unicode, denied access, a full destination disk, racing destination creation and loss of either connection. Check original-file integrity and temporary-file cleanup.
+5. Complete pane controls, direction selection, queue and Russian messages. Check responsiveness, per-file results and cleanup of owned connections when closing.
+
+The initial analysis itself did not build or launch the prototype, transfer live files, or read user profiles or secrets.
+
+## Streaming directories with tar
+
+Select a directory and choose tar for a manual copy. Auto is the default. The prototype inventories the tree through SFTP and selects tar for two or more files averaging at most 256 KiB. Other trees and individual files use SFTP. Manual selection overrides this initial heuristic. Both servers need SSH command execution and GNU tar. Uncompressed output from tar on the source flows through the Mac into tar on the destination. Backpressure limits reads when writes lag. After both commands succeed the plugin renames the working directory. On failure it reports the path that remains.
+
+This mode uses two system OpenSSH processes. Each Tabby profile needs a matching OpenSSH alias, a local key or agent and a trusted host key. The plugin verifies the alias address against the connected profile, takes the username and port from the session, and disables agent forwarding. Set FELWOOD_BRIDGE_SSH_CONFIG to an absolute path for a separate configuration, or FELWOOD_BRIDGE_CONTROL_PATH to reuse OpenSSH connections via ControlPath. The directory must be reachable at the same path through SFTP and the shell.
+
+## Русский
 
 Пакет плагина — `tabby-felwood-bridge`.
 
