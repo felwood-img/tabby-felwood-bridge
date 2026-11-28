@@ -1,0 +1,9 @@
+{
+  "compilerOptions": {
+    "target":"ES2020","module":"commonjs","moduleResolution":"node","strict":true,
+    "resolveJsonModule":true,"allowJs":true,"experimentalDecorators":true,"skipLibCheck":true,"noEmitOnError":true,
+    "baseUrl":".","paths":{"tabby-*":["/Applications/Tabby.app/Contents/Resources/builtin-plugins/tabby-*/typings"]},
+    "rootDir":"src","outDir":"tabby-felwood-bridge"
+  },
+  "include":["src"]
+}
