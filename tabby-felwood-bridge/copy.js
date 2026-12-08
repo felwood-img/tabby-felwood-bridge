@@ -23,7 +23,8 @@ async function copyFile(source, directory, file, target, destination, name, chec
     }
     const sourcePath = child(directory, file.name);
     const targetPath = child(destination, name);
-    options.begin?.(file.name, file.size, sourcePath, targetPath);
+    const size = file.size;
+    options.begin?.(file.name, size, sourcePath, targetPath);
     if (!options.replace && (await target.readdir(destination)).some(entry => entry.name === name)) {
         throw new Error((0, language_1.t)('destinationFileAlreadyExists'));
     }
@@ -38,15 +39,16 @@ async function copyFile(source, directory, file, target, destination, name, chec
             const output = await target.open(partial, WRITE_CREATE);
             partialCreated = true;
             try {
-                while (true) {
+                while (!options.snapshot || written < size) {
                     checkConnection();
                     const block = await input.read();
                     if (!block.length) {
                         break;
                     }
-                    await output.write(block);
-                    written += block.length;
-                    options.progress?.(block.length);
+                    const data = options.snapshot ? block.subarray(0, size - written) : block;
+                    await output.write(data);
+                    written += data.length;
+                    options.progress?.(data.length);
                 }
             }
             finally {
@@ -56,8 +58,12 @@ async function copyFile(source, directory, file, target, destination, name, chec
         finally {
             await input.close();
         }
-        if (written !== file.size) {
-            throw new Error((0, language_1.t)('sourceFileSizeChanged'));
+        if (written !== size) {
+            if (!options.snapshot) {
+                throw new Error((0, language_1.t)('sourceFileSizeChanged'));
+            }
+            options.adjustSize?.(written - size);
+            options.resized?.(written);
         }
         checkConnection();
         if (options.replace) {
@@ -113,6 +119,14 @@ function preferArchive(tree) {
 exports.preferArchive = preferArchive;
 async function copyEntry(source, directory, file, target, destination, name, checkConnection, plan, options = {}) {
     if (!file.isDirectory) {
+        if (options.snapshot) {
+            const current = (await source.readdir(directory)).find(entry => entry.name === file.name);
+            if (!current || current.isDirectory || !copyable(current)) {
+                throw new Error((0, language_1.t)('sourceChanged'));
+            }
+            options.adjustSize?.(current.size - file.size);
+            file = current;
+        }
         return copyFile(source, directory, file, target, destination, name, checkConnection, options);
     }
     const { directories, files } = plan ?? await inspectTree(source, directory, file, destination, name, checkConnection);

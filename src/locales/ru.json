@@ -1,4 +1,31 @@
 {
+  "refreshingDirectory": "Обновляю",
+  "listingUpdated": "Список обновлён",
+  "downloadingForEditor": "Скачиваю для редактора: {name}",
+  "downloadReady": "Скачано: {name}",
+  "downloadingSelection": "Скачиваю на Mac · файлов: {count}",
+
+  "settingsLabel": "Настройки",
+  "fileEditing": "Редактирование файлов",
+  "automaticEditor": "Выбирать автоматически",
+
+  "paneWidth": "Изменить ширину панелей",
+  "parallelFiles": "Одновременно",
+  "clearHistory": "Очистить историю",
+  "waitingItem": "Ожидает",
+  "notStartedItem": "Не начато",
+  "skippedItem": "Пропущено",
+
+  "frequentPaths": "Часто посещаемые папки",
+  "resumeConnection": "Нажмите на вкладку, чтобы подключиться",
+  "editorLabel": "Редактор",
+  "pickEditor": "Выбрать редактор…",
+  "operationBusy": "Дождитесь окончания операции",
+  "connectSource": "Подключите исходную панель",
+  "selectItems": "Проверьте выделение",
+  "connectDestination": "Подключите противоположную панель",
+
+  "nameFilter": "Фильтр по имени · catalina.*",
   "accessPermissions": "Права доступа",
   "addConnection": "Добавить подключение",
   "applyToAllSimilarConflicts": "Применять ко всем таким конфликтам",

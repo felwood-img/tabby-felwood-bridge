@@ -1,1 +1,18 @@
-{"name":"tabby-felwood-bridge","version":"0.1.0","description":"Двухпанельный просмотр SFTP","author":"Felwood Bridge","keywords":["tabby-plugin"],"main":"index.js"}
+{
+  "name": "tabby-felwood-bridge",
+  "version": "0.2.0",
+  "description": "Two-pane SFTP file manager for Tabby on macOS. Stream server-to-server transfers, copy files in parallel, and edit remote files locally.",
+  "author": "Felwood Bridge",
+  "keywords": [
+    "tabby-plugin"
+  ],
+  "main": "index.js",
+  "homepage": "https://github.com/felwood-img/tabby-felwood-bridge#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/felwood-img/tabby-felwood-bridge.git"
+  },
+  "bugs": {
+    "url": "https://github.com/felwood-img/tabby-felwood-bridge/issues"
+  }
+}

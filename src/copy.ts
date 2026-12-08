@@ -27,6 +27,9 @@ export function child (directory: string, name: string): string {
 }
 
 export interface CopyOptions {
+    snapshot?: boolean
+    resized?: (size: number) => void
+    adjustSize?: (delta: number) => void
     begin?: (name: string, size: number, from: string, to: string) => void
     progress?: (bytes: number) => void
     replace?: (partial: string, target: string) => Promise<void>
@@ -40,7 +43,8 @@ async function copyFile (
     if (!copyable(file)) { throw new Error(t('selectARegularFile')) }
     const sourcePath = child(directory, file.name)
     const targetPath = child(destination, name)
-    options.begin?.(file.name, file.size, sourcePath, targetPath)
+    const size = file.size
+    options.begin?.(file.name, size, sourcePath, targetPath)
     if (!options.replace && (await target.readdir(destination)).some(entry => entry.name === name)) {
         throw new Error(t('destinationFileAlreadyExists'))
     }
@@ -55,13 +59,14 @@ async function copyFile (
             const output = await target.open(partial, WRITE_CREATE)
             partialCreated = true
             try {
-                while (true) {
+                while (!options.snapshot || written < size) {
                     checkConnection()
                     const block = await input.read()
                     if (!block.length) { break }
-                    await output.write(block)
-                    written += block.length
-                    options.progress?.(block.length)
+                    const data = options.snapshot ? block.subarray(0, size - written) : block
+                    await output.write(data)
+                    written += data.length
+                    options.progress?.(data.length)
                 }
             } finally {
                 await output.close()
@@ -69,7 +74,11 @@ async function copyFile (
         } finally {
             await input.close()
         }
-        if (written !== file.size) { throw new Error(t('sourceFileSizeChanged')) }
+        if (written !== size) {
+            if (!options.snapshot) { throw new Error(t('sourceFileSizeChanged')) }
+            options.adjustSize?.(written - size)
+            options.resized?.(written)
+        }
         checkConnection()
         if (options.replace) { await options.replace(partial, targetPath) }
         else { await target.rename(partial, targetPath) }
@@ -118,6 +127,12 @@ export async function copyEntry (
     checkConnection: () => void, plan?: Awaited<ReturnType<typeof inspectTree>>, options: CopyOptions = {},
 ): Promise<number> {
     if (!file.isDirectory) {
+        if (options.snapshot) {
+            const current = (await source.readdir(directory)).find(entry => entry.name === file.name)
+            if (!current || current.isDirectory || !copyable(current)) { throw new Error(t('sourceChanged')) }
+            options.adjustSize?.(current.size - file.size)
+            file = current
+        }
         return copyFile(source, directory, file, target, destination, name, checkConnection, options)
     }
     const { directories, files } = plan ?? await inspectTree(source, directory, file, destination, name, checkConnection)

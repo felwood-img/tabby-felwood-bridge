@@ -1,11 +1,11 @@
 export const template = `
-<div class="panels" (click)="menu=null;tabMenu=undefined">
+<div class="panels" [style.--split]="paneSplit + '%'" (click)="menu=null;tabMenu=undefined">
 <section *ngFor="let group of connections; index as i" [class.active-side]="activeSide===i" (focusin)="activeSide=i" (mousedown)="activeSide=i" (keydown)="connectionKey(i,$event)" (keydown.shift.tab)="switchPanel(i,$event)">
  <div class="tabs" [attr.aria-label]="t('panelConnections')">
   <div class="connection-tab" *ngFor="let tab of group; index as n" [class.current]="tab===panels[i]" [style.--tab-color]="tabColor(tab)"
    (contextmenu)="openTabMenu(i,tab,$event)" (dragover)="draggingTab && group.includes(draggingTab) && $event.preventDefault()" (drop)="dropTab(i,tab,$event)">
    <button [disabled]="locked" [draggable]="!locked" (dragstart)="startTabDrag(tab,$event)" (dragend)="draggingTab=undefined"
-    [title]="connectionName(tab) + (n<9?' · Fn+'+(n+1)+' / Ctrl+'+(n+1):'')" (click)="activate(i,tab)">
+    [title]="connectionName(tab) + (n<9?' · Fn+'+(n+1)+' / Ctrl+'+(n+1):'')" (click)="activate(i,tab,true)">
     <b [class.online]="tab.sftp"></b>{{connectionName(tab)}} <sup *ngIf="n<9">{{n+1}}</sup></button>
    <button class="tab-close" [title]="t('closeConnection')" [attr.aria-label]="t('closeConnection')+' '+connectionName(tab)" [disabled]="locked" (click)="closeConnection(i,tab)">×</button>
   </div>
@@ -16,11 +16,11 @@ export const template = `
   <button class="connection" [attr.aria-label]="t('chooseConnection')" [title]="connectionName(p)" [disabled]="locked" (click)="chooseConnection(p)">{{t('server')}} ▾</button>
   <span class="toolbar-divider"></span>
   <button title="{{t('homeRoot')}}" [disabled]="p.busy || locked" (click)="navigate(p,'/')">⌂</button>
-  <button title="{{t('refreshListing')}}" [attr.aria-label]="t('refreshListing')" [disabled]="!p.sftp || p.busy || locked" (click)="refresh(p)">
+  <button title="{{t('refreshListing')}}" [attr.aria-label]="t('refreshListing')" [disabled]="!p.sftp || p.busy || p.refreshing || locked" (click)="refresh(p,true)">
    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 0 0-14-4L3 9m0-5v5h5m-4 5a8 8 0 0 0 14 4l3-3m0 5v-5h-5"/></svg>
   </button>
   <button title="{{t('newFile')}}" [attr.aria-label]="t('newFile')" [disabled]="!p.sftp || p.busy || locked" (click)="newFolder(p,'file')">+▤</button>
-  <button title="{{t('newFolder')}}" [attr.aria-label]="t('newFolder')" [disabled]="!p.sftp || p.busy || locked" (click)="newFolder(p)">
+  <button title="{{t('newFolder')}} · ⌃⌥N" [attr.aria-label]="t('newFolder')" [disabled]="!p.sftp || p.busy || locked" (click)="newFolder(p)">
    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h7l2 2h9v12H3z M12 10v7m-3.5-3.5h7"/></svg>
   </button>
   <button class="back" title="{{t('back')}}" [disabled]="!p.history.length || p.busy || locked" (click)="back(p)">←</button>
@@ -28,22 +28,30 @@ export const template = `
   <input #pathInput [attr.aria-label]="t('folder')" [value]="p.draft" [disabled]="p.busy || locked" autocomplete="off"
     (input)="p.edit(pathInput.value)" (keydown)="pathKey(p,$event)" (blur)="p.edit(p.draft)">
   <nav *ngIf="p.sftp && !p.busy" [attr.aria-label]="t('pathSegments')"><button *ngFor="let c of crumbs(p);trackBy: crumbPath;index as n"
-    [disabled]="locked" (click)="openDirectory(p,c.path)">{{n && c.path!==('/'+c.label)?'/':''}}{{c.label}}</button></nav>
+    [disabled]="locked" (click)="openCrumb(p,c.path)">{{n && c.path!==('/'+c.label)?'/':''}}{{c.label}}</button></nav>
+  <label class="frequent-paths" [title]="t('frequentPaths')">▾
+   <select #frequent [attr.aria-label]="t('frequentPaths')" [disabled]="!p.sftp || p.busy || locked"
+     (focus)="updateFrequentPaths(p)" (change)="openCrumb(p,frequent.value);frequent.selectedIndex=0">
+    <option value="" disabled selected>{{t('frequentPaths')}}</option>
+    <option *ngFor="let path of p.frequentPaths" [value]="path">{{path}}</option>
+   </select>
+  </label>
   <div class="popup" *ngIf="p.suggestions.length">
    <button *ngFor="let path of p.suggestions; index as n" [class.on]="n===p.activeSuggestion"
      (mousedown)="$event.preventDefault()" (click)="p.edit(path);pathInput.focus()">{{path}}</button>
   </div>
  </div>
  </div>
+ <input class="name-filter" type="search" #nameFilter [value]="p.filter" [placeholder]="t('nameFilter')" [attr.aria-label]="t('nameFilter')" (input)="p.applyFilter(nameFilter.value)">
  <div class="file-area">
 
- <div *ngIf="p.opening" class="loading" role="status"><span aria-hidden="true"></span>{{t('opening')}} {{p.opening}}…</div>
- <div #fileList class="scroll" [attr.data-panel]="p.id" [attr.aria-busy]="!!p.opening" tabindex="0" [attr.aria-label]="t('fileList')" (keydown)="listKey(p,$event)"><table>
+ <div *ngIf="p.opening || p.refreshing" class="loading" role="status"><span aria-hidden="true"></span>{{p.refreshing ? t('refreshingDirectory') : t('opening')}} {{p.opening || p.directory}}…</div>
+ <div #fileList class="scroll" [attr.data-panel]="p.id" [attr.aria-busy]="!!p.opening || p.refreshing" tabindex="0" [attr.aria-label]="t('fileList')" (keydown)="listKey(p,$event)"><table>
   <thead><tr><th *ngFor="let c of columns"><button (click)="p.sort(c.key)">{{c.title}} {{p.key===c.key?(p.direction===1?'▴':'▾'):''}}</button></th></tr></thead>
   <tbody><tr *ngIf="p.sftp"><td colspan="5"><button title="{{t('upOneLevel')}}" [disabled]="locked || p.busy || p.directory==='/'" (click)="navigate(p,'..')">↰ ..</button></td></tr>
   <tr data-file *ngFor="let f of p.files;trackBy: fileName" [class.on]="p.marked.has(f.name)" (mousedown)="$any($event.currentTarget).closest('.scroll').focus();pick(p,f,$event)" (mouseenter)="drag(p,f,$event)"
       (dblclick)="openItem(p,f)" (contextmenu)="showMenu(p,f,$event)">
-   <td [title]="f.name"><svg class="file-icon" viewBox="0 0 20 20" aria-hidden="true"><path *ngIf="f.isDirectory" class="folder" d="M1 4h7l2 2h9v11H1z"/><path *ngIf="!f.isDirectory" d="M4 2h8l4 4v12H4z M12 2v5h4"/></svg>{{f.name}}</td><td>{{f.modified | date:'dd.MM.yy HH:mm'}}</td>
+   <td [title]="f.name"><svg class="file-icon" viewBox="0 0 20 20" aria-hidden="true"><path *ngIf="f.isSymlink" stroke-width="2" d="M8 12l4-4 M7 9l-2 2a3 3 0 004 5l3-3 M8 7l3-3a3 3 0 015 4l-2 2"/><path *ngIf="!f.isSymlink && f.isDirectory" class="folder" d="M1 4h7l2 2h9v11H1z"/><path *ngIf="!f.isSymlink && !f.isDirectory" d="M4 2h8l4 4v12H4z M12 2v5h4"/></svg>{{f.name}}</td><td>{{f.modified | date:'dd.MM.yy HH:mm'}}</td>
    <td><button *ngIf="f.isDirectory;else fileSize" title="{{t('calculateFolderSize')}}" (mousedown)="$event.stopPropagation()"
      (dblclick)="$event.stopPropagation()" (click)="$event.stopPropagation();folderSize(p,f)">{{p.folderSizes.get(f.name) || '—'}}</button>
     <ng-template #fileSize>{{formatSize(f.size)}}</ng-template></td>
@@ -61,12 +69,15 @@ export const template = `
   <button title="{{t('calculateSelectionOrFolderSize')}}" (click)="measure(p)">{{p.weight || ('Σ ' + t('size'))}}</button>
   <button class="console-toggle" [title]="t('console')" [attr.aria-label]="t('console')" [attr.aria-expanded]="p.consoleOpen" (click)="toggleConsole(p)"><i class="fas fa-terminal"></i></button>
  </footer>
- <small role="status">{{p.status}}</small>
-</div></section></div>
+ <small [class.bridge-error]="p.status && p.status===p.errorStatus" [attr.role]="p.status && p.status===p.errorStatus?'alert':'status'">{{p.status}}</small>
+</div></section>
+<div class="pane-divider" role="separator" aria-orientation="vertical" tabindex="0"
+ [attr.aria-label]="t('paneWidth')" [title]="t('paneWidth')" aria-valuemin="15" aria-valuemax="85" [attr.aria-valuenow]="paneSplit"
+ (pointerdown)="resizePanes($event)" (dblclick)="paneSplit=50" (keydown.arrowleft)="stepPaneWidth(-1,$event)" (keydown.arrowright)="stepPaneWidth(1,$event)"></div></div>
 <ng-container *ngIf="tabMenu as m"><div class="tab-menu-backdrop" (click)="tabMenu=undefined" (contextmenu)="$event.preventDefault();tabMenu=undefined"></div>
  <div class="context tab-menu" [style.left.px]="m.x" [style.top.px]="m.y"><button (click)="tabMenu=undefined;activate(m.side,m.panel);reconnect(m.panel)">{{m.panel.sftp?t('reconnect'):t('connect')}}</button></div></ng-container>
 <div #contextMenu *ngIf="menu as m" class="context" [style.left.px]="m.x" [style.top.px]="m.y" (keydown.escape)="menu=null">
- <button *ngFor="let a of actions" [disabled]="unavailable(m.panel,a.id)" (click)="choose(m.panel,a.id)"><span>{{a.label}}</span><kbd>{{a.keys.join(' / ')}}</kbd></button>
+ <button *ngFor="let a of actions" [title]="disabledReason(m.panel,a.id)" [disabled]="unavailable(m.panel,a.id)" (click)="choose(m.panel,a.id)"><span>{{a.label}}</span><kbd>{{a.keys.join(' / ')}}</kbd></button>
 </div>
 <div class="shade" *ngIf="pending || rights"></div>
 <div class="dialog" role="dialog" *ngIf="pending as d">
@@ -84,15 +95,25 @@ export const template = `
  <small role="alert" *ngIf="d.error">{{d.error}}</small>
  <div><button [disabled]="!d.valid || d.saving" (click)="savePermissions()">{{t('save')}}</button> <button [disabled]="d.saving" (click)="rights=null">{{t('cancel')}}</button></div>
 </div>
-<div class="transfer-footer"><button (click)="menuOpen=!menuOpen" [attr.aria-expanded]="menuOpen">{{menuOpen?'⌄':'›'}} {{t('transfers')}}</button><select *ngIf="panels[0].profileId && panels[1].profileId" [attr.aria-label]="t('transferMethod')" title="{{t('transferMethodInBothDirections')}}" [value]="mode" [disabled]="locked" (change)="mode=$any($event.target).value">
- <option value="auto">{{t('auto')}}</option><option value="sftp">SFTP</option><option value="tar">tar</option></select>
- <small class="transfer-summary" role="status" [title]="transferStatus">{{transferStatus}}</small>
- <small *ngIf="job" class="transfer-count">{{formatSize(transferredBytes)}}<ng-container *ngIf="expectedBytes"> / {{formatSize(expectedBytes)}} · {{transferredBytes / expectedBytes | percent}}</ng-container></small><button *ngIf="job" (click)="cancelTransfer()" [disabled]="job.signal.aborted">{{t('cancel')}}</button></div>
+<div class="transfer-footer"><button (click)="menuOpen=!menuOpen" [attr.aria-expanded]="menuOpen">{{menuOpen?'⌄':'›'}} {{t('transfers')}}</button>
+ <small class="transfer-summary" [class.bridge-error]="transferStatus && transferStatus===transferError" [attr.role]="transferStatus && transferStatus===transferError?'alert':'status'" [title]="transferStatus">{{transferStatus}}</small>
+ <small *ngIf="job" class="transfer-count">{{formatSize(transferredBytes)}}<ng-container *ngIf="expectedBytes"> / {{formatSize(expectedBytes)}} · {{transferredBytes / expectedBytes | percent}}</ng-container></small><button *ngIf="job" (click)="cancelTransfer()" [disabled]="job.signal.aborted">{{t('cancel')}}</button>
+ <button (click)="settingsOpen=!settingsOpen" [attr.aria-expanded]="settingsOpen">⚙ {{t('settingsLabel')}}</button>
+ <button class="clear-history" [disabled]="!canClearTransferHistory" (click)="clearTransferHistory()">{{t('clearHistory')}}</button></div>
+<div class="bridge-settings" *ngIf="settingsOpen">
+ <fieldset><legend>{{t('copy')}}</legend> <label>{{t('transferMethod')}} <select [attr.aria-label]="t('transferMethod')" title="{{t('transferMethodInBothDirections')}}" [value]="mode === 'tar' && (!panels[0].profileId || !panels[1].profileId) ? 'auto' : mode" [disabled]="locked" (change)="mode=$any($event.target).value">
+ <option value="auto">{{t('auto')}}</option><option value="sftp">SFTP</option><option value="tar" [disabled]="!panels[0].profileId || !panels[1].profileId">tar</option></select></label>
+ <label>{{t('parallelFiles')}} <select [value]="parallelLimit" [disabled]="locked" (change)="parallelLimit=+$any($event.target).value"><option *ngFor="let n of parallelLimits" [value]="n">{{n}}</option></select></label>
+</fieldset>
+ <fieldset><legend>{{t('fileEditing')}}</legend> <div class="upload-setting"><span>{{t('editorLabel')}}</span><button (click)="chooseEditor()" [title]="editorApplication || t('pickEditor')">{{editorApplication ? editorApplication.split('/').pop()?.slice(0,-4) : t('auto')}} ▾</button><button *ngIf="editorApplication" (click)="resetEditor()">{{t('automaticEditor')}}</button><small *ngIf="editorError" role="alert">{{editorError}}</small></div> <label class="upload-setting"><input type="checkbox" [checked]="autoUpload" (change)="setAutoUpload($any($event.target).checked)"> {{t('automaticallyUploadChangesWhenSavedInTheEditor')}}</label></fieldset>
+</div>
 <div class="transfers" *ngIf="menuOpen" role="dialog" [attr.aria-label]="t('transfers')">
- <label class="upload-setting"><input type="checkbox" [checked]="autoUpload" (change)="setAutoUpload($any($event.target).checked)"> {{t('automaticallyUploadChangesWhenSavedInTheEditor')}}</label>
+
+
  <div class="transfer-row" *ngFor="let row of rows"><span><i [class]="row.state===t('done') ? 'fas fa-check-circle' : 'far fa-file'"></i> {{row.name}}<small class="route" [title]="row.route">{{row.route}}</small></span>
  <progress [attr.value]="row.size ? row.bytes : null" [attr.max]="row.size || null" *ngIf="row.state===t('transferring')"></progress>
  <small><ng-container *ngIf="row.size && row.state===t('transferring')">{{row.bytes/row.size | percent}} · </ng-container>{{formatSize(row.bytes)}} <ng-container *ngIf="row.size">/ {{formatSize(row.size)}}</ng-container> · {{row.state}}</small></div>
+ <div class="transfer-row" *ngFor="let name of waitingNames"><span>{{name}}</span><small>{{job ? t('waitingItem') : t('notStartedItem')}}</small></div>
 </div>
  <div *ngIf="conflict" class="shade"></div>
  <div *ngIf="conflict as c" class="dialog conflict" role="dialog" [attr.aria-label]="t('nameConflict')"><strong>{{t('nameAlreadyInUse')}}</strong><div>{{c.path}}</div>
@@ -114,7 +135,7 @@ export const styles = `
 .terminal-frame{position:relative;flex:1;min-height:0;overflow:hidden}
 
 :host{display:flex;flex-direction:column;height:100%;min-height:0;padding:6px;position:relative}
-.panels{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:minmax(0,1fr);gap:8px;flex:1;min-height:0}
+.panels{display:grid;position:relative;grid-template-columns:var(--split,50%) minmax(0,1fr);grid-template-rows:minmax(0,1fr);gap:8px;flex:1;min-height:0}
 section{display:flex;flex-direction:column;min-width:0;min-height:0;gap:3px}
 .bar,footer,.dialog{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
 button,select,input{font:inherit;color:inherit;background:var(--theme-bg,#282b30);border:1px solid #80808066;border-radius:3px;padding:2px 5px}
@@ -123,8 +144,8 @@ button,select,input{font:inherit;color:inherit;background:var(--theme-bg,#282b30
 .popup{position:absolute;top:100%;width:100%;max-height:12em;overflow:auto}.popup button,.context button{display:block;width:100%;text-align:left}
 .context{position:fixed;width:min(240px,100%)}.context button{display:flex;align-items:center;justify-content:space-between;gap:.8em}.context kbd{font:inherit;font-size:.85em;color:inherit;background:transparent;white-space:nowrap}.dialog{position:absolute;top:35%;align-self:center}
 .segmented input:not(:focus){color:transparent}
-.path nav{position:absolute;inset:1px auto 1px 3px;max-width:calc(100% - 2em);display:flex;align-items:center;overflow-x:auto;scrollbar-width:none}
-.path input:focus+nav{display:none}.path nav button{border:0;background:transparent;padding:0;white-space:nowrap}.path nav button:hover{text-decoration:underline}
+.name-filter{background:#202226;color:inherit;border:0;border-bottom:1px solid #393c40;padding:3px 8px;min-width:0}.path nav{position:absolute;inset:1px auto 1px 3px;max-width:calc(100% - 2em);display:flex;align-items:center;overflow-x:auto;scrollbar-width:none}
+.path input{padding-right:2em!important}.frequent-paths{position:absolute;right:2px;top:1px;bottom:1px;width:1.6em;display:grid;place-items:center;margin:0}.frequent-paths select{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}.frequent-paths:focus-within{outline:1px solid var(--mint)}.path input:focus+nav{display:none}.path nav button{border:0;background:transparent;padding:0;white-space:nowrap}.path nav button:hover{text-decoration:underline}
 .file-area{display:flex;flex-direction:column;position:relative;flex:1;min-height:0}
 .loading{position:absolute;z-index:3;top:0;left:0;right:0;padding:.4em .6em;background:var(--theme-bg,#292c32);border-bottom:1px solid #888;overflow-wrap:anywhere}
 .loading span{display:inline-block;width:1em;height:1em;vertical-align:-.15em;border:2px solid #888;border-top-color:currentColor;border-radius:50%;animation:turn .8s linear infinite}
@@ -134,6 +155,8 @@ thead{position:sticky;top:0;background:var(--theme-bg,#292c32)}th button{width:1
 .rights{align-items:stretch;flex-direction:column;max-width:95%;padding:.7em}.rights td{text-align:center}.viewer{top:10%;max-width:90%;max-height:80%;overflow:auto}.viewer pre{flex-basis:100%;white-space:pre-wrap}.on{background:#376294;color:white}footer,small{font-size:.85em}small:empty{display:none}
 
 :host{--surface:#1b1d20;--line:#373a3e;--mint:#85dfbd;background:#17191c;color:#e6e8eb;color-scheme:dark;font:13px -apple-system,BlinkMacSystemFont,sans-serif;padding:0}
+.pane-divider{position:absolute;top:0;bottom:0;left:var(--split,50%);width:9px;transform:translateX(-50%);cursor:col-resize;touch-action:none;user-select:none;z-index:5}
+.pane-divider:hover::after,.pane-divider:focus-visible::after{content:'';position:absolute;inset:0 3px;background:var(--mint)}
 .panels{gap:1px;background:var(--line)}section,.session{background:#17191c;gap:0}.session{display:flex;flex-direction:column;flex:1;min-height:0}.session[hidden]{display:none}
 .tabs,.bar,footer,.transfer-footer{padding:5px 9px;gap:4px;background:var(--surface)}.tabs{display:flex;align-items:center;overflow-x:auto;min-height:36px;border-bottom:1px solid var(--line)}
 button,select{background:transparent;border:0;border-radius:5px;padding:4px 7px;font:inherit;color:inherit}button:hover:enabled,select:hover{background:#ffffff12}button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--mint);outline-offset:-2px}
@@ -146,8 +169,14 @@ footer,.transfer-footer{color:#b7bcc3;border-top:1px solid var(--line)}.session>
 .tabs .current{box-shadow:inset 0 -2px #58635e}.active-side .tabs .current{box-shadow:inset 0 -2px var(--mint)}.active-side .tabs{background:#232825}
 .scroll table{table-layout:fixed}.scroll th:first-child{width:40%}.scroll th:nth-child(2){width:23%}.scroll th:nth-child(4){width:11%}.scroll td{overflow:hidden;text-overflow:ellipsis}.scroll tr.on{background:#285346}.scroll tr.on td{color:#edfff8}
 .context,.popup{max-height:70vh;overflow:auto}.edit-prompt{background:#292e30;border:1px solid #55655e;border-radius:7px;padding:10px;overflow-wrap:anywhere}.edit-prompt button{background:#39433f;margin-left:5px}
-.upload-setting{display:flex;align-items:center;gap:6px;margin:3px 0;color:#c4cbc7}.transfer-row i{color:var(--mint);margin-right:8px}.transfer-footer select{margin-left:auto}.bar button,.tabs button{flex-shrink:0}
+.clear-history{margin-left:auto}.upload-setting{display:flex;align-items:center;gap:6px;margin:3px 0;color:#c4cbc7}.transfer-row i{color:var(--mint);margin-right:8px}.transfer-footer .transfer-summary{flex:1}.transfer-footer label{margin:0;white-space:nowrap}.bar button,.tabs button{flex-shrink:0}
 .session>.bar{flex-wrap:nowrap;gap:2px;padding:6px}.session>.bar .path{order:-1;flex:1;min-width:0;padding:0}.session>.bar button.back{order:-2}.path nav{inset:1px auto 1px 5px}.path nav button{padding:2px}.session>.bar>button{padding:3px 5px}.transfer-row{height:46px;padding:4px 5px}.transfer-row span{width:48%}.route{display:block;overflow:hidden;text-overflow:ellipsis;color:#abb2b8;margin:3px 0 0 21px}.transfer-row progress{accent-color:#85dfbd;height:7px}.scroll tr td{padding-top:5px;padding-bottom:5px}
 .transfer-summary{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.transfer-count{white-space:nowrap;font-variant-numeric:tabular-nums;color:var(--mint)}
 .connection-tab{display:flex;align-items:center;flex:none;border-radius:5px}.tabs .connection-tab.current,.active-side .tabs .connection-tab.current{box-shadow:inset 0 -2px var(--tab-color,var(--mint))}.connection-tab b.online{background:var(--tab-color,var(--mint))}.tabs .tab-close{padding:2px 5px;color:#aab0b5}.toolbar-divider{height:16px;border-left:1px solid var(--line);margin-right:auto}.session>.bar .path{flex:0 1 50%}.console-toggle{margin-left:auto}.ssh-login.console-open{position:relative;inset:auto;flex:none;max-height:80%;box-sizing:border-box;padding-top:6px;overflow:hidden}.console-grip{position:absolute;z-index:8;inset:0 0 auto;height:6px;background:var(--line);cursor:ns-resize;touch-action:none}.console-grip:hover{background:var(--mint)}.tab-menu-backdrop{position:fixed;inset:0;z-index:11}.tab-menu{width:190px}
+
+.bridge-settings{display:flex;flex-wrap:wrap;gap:12px;padding:8px 12px;background:var(--surface);max-height:30%;overflow:auto}
+.bridge-settings fieldset{margin:0;min-width:0;border:1px solid var(--line);border-radius:5px;padding:4px 10px 8px;display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center}
+.bridge-settings legend{float:none;width:auto;font-size:inherit;color:var(--mint);padding:0 4px;margin:0}
+.bridge-settings label{margin:0}.bridge-settings button,.bridge-settings select{background:#32363b}
+.session>small.bridge-error,.transfer-summary.bridge-error{display:block;color:#ffcec8;background:#442724;border-left:3px solid #ff857a;padding:6px 10px;font-size:inherit;white-space:normal;overflow-wrap:anywhere}
 `

@@ -12,6 +12,13 @@ function ownerName(uid) {
     return localOwners.get(uid);
 }
 exports.renameLocal = (from, to) => fs.rename(from, to);
+exports.resolveLocalLink = async (file) => {
+    const fullPath = await fs.realpath(file);
+    const stat = await fs.lstat(fullPath);
+    return { fullPath, name: path.basename(fullPath), size: stat.size, mode: stat.mode, modified: stat.mtime,
+        isDirectory: stat.isDirectory(), isSymlink: stat.isSymbolicLink() };
+};
+exports.localDirectoryTarget = async (file) => (await fs.stat(file)).isDirectory();
 exports.homeDirectory = homedir;
 exports.directoryPath = (base, input) => path.posix.normalize(input.startsWith('/') ? input : path.posix.join(base, input || '.'));
 exports.localFiles = {
@@ -57,9 +64,26 @@ exports.localFiles = {
     },
 };
 const execFile = require('util').promisify(require('child_process').execFile);
-exports.editorDirectory = () => fs.mkdtemp(path.join(homedir(), 'Downloads', 'Felwood-'));
-exports.openEditor = async (file) => {
+exports.editorDirectory = async () => {
+    const directory = path.join(homedir(), 'Downloads', 'Felwood Bridge');
+    await fs.mkdir(directory, { recursive: true, mode: 0o700 });
+    return fs.mkdtemp(path.join(directory, 'edit-'));
+};
+exports.pickEditorApplication = async () => {
+    const { dialog } = require('@electron/remote');
+    const result = await dialog.showOpenDialog({
+        defaultPath: '/Applications',
+        properties: ['openFile'],
+        filters: [{ name: 'macOS', extensions: ['app'] }],
+    });
+    return result.canceled ? undefined : result.filePaths[0];
+};
+exports.openEditor = async (file, application = '') => {
     const absolute = path.resolve(file);
+    if (application) {
+        await execFile('/usr/bin/open', ['-a', application, absolute]);
+        return;
+    }
     for (const dir of ['/Applications', path.join(homedir(), 'Applications')]) {
         const sublime = path.join(dir, 'Sublime Text.app');
         if (await fs.access(sublime).then(() => true, () => false)) {

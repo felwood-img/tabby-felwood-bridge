@@ -30,14 +30,15 @@ class Panel {
         this.id = ++Panel.nextId;
         this.profileId = '';
         this.prefix = '';
-        this.lastTyped = 0;
         this.selected = '';
         this.directory = (0, local_1.homeDirectory)();
         this.draft = this.directory;
+        this.frequentPaths = [];
         this.suggestions = [];
         this.activeSuggestion = -1;
         this.revision = 0;
         this.status = (0, language_1.t)('chooseAFolder');
+        this.errorStatus = '';
         this.marked = new Set();
         this.anchor = '';
         this.history = [];
@@ -49,9 +50,13 @@ class Panel {
         this.fileCount = 0;
         this.listings = new Map();
         this.rows = [];
+        this.filter = '';
+        this.visible = [];
         this.consoleOpen = false;
         this.consoleHeight = 180;
         this.generation = 0;
+        this.refreshRevision = 0;
+        this.refreshing = false;
         this.opening = '';
         this.busy = false;
     }
@@ -71,25 +76,55 @@ class Panel {
         }
         this.listings.set(directory, { time: Date.now(), entries });
     }
-    get files() { return this.rows; }
+    get files() { return this.visible; }
+    applyFilter(value) {
+        this.filter = value;
+        const parts = value.toLocaleLowerCase().split('*');
+        this.visible = this.rows.filter(file => {
+            const name = file.name.toLocaleLowerCase();
+            if (parts.length === 1) {
+                return name.includes(parts[0]);
+            }
+            if (!name.startsWith(parts[0])) {
+                return false;
+            }
+            let offset = parts[0].length;
+            for (const part of parts.slice(1, -1)) {
+                const index = name.indexOf(part, offset);
+                if (index < 0) {
+                    return false;
+                }
+                offset = index + part.length;
+            }
+            return name.slice(offset).endsWith(parts[parts.length - 1]);
+        });
+        this.fileCount = this.visible.filter(f => !f.isDirectory).length;
+        this.marked = new Set(this.visible.filter(f => this.marked.has(f.name)).map(f => f.name));
+        if (!this.visible.some(f => f.name === this.selected)) {
+            this.selected = this.anchor = '';
+        }
+        this.prefix = '';
+        this.cancelSize();
+    }
     set files(value) {
         this.folderSizes = new Map();
         this.rows = (0, files_1.orderFiles)(value, this.key, this.direction);
-        this.fileCount = this.rows.filter(f => !f.isDirectory).length;
-        this.marked = new Set(this.rows.filter(f => this.marked.has(f.name)).map(f => f.name));
-        this.cancelSize();
+        this.applyFilter(this.filter);
     }
     cancelSize() { this.sizeVersion++; this.weight = ''; }
     sort(key) {
         this.direction = this.key === key ? -this.direction : 1;
         this.key = key;
         this.rows = (0, files_1.orderFiles)(this.rows, key, this.direction);
+        this.applyFilter(this.filter);
     }
     get tab() { return this.terminal?.instance; }
     reset() {
         this.prefix = '';
         this.listings.clear();
         this.history = [];
+        this.refreshRevision++;
+        this.refreshing = false;
         this.generation++;
         this.edit(this.directory);
         const terminal = this.terminal;
@@ -108,9 +143,51 @@ class Panel {
 }
 Panel.nextId = 0;
 const bridgeRecoveryType = 'tabby-felwood-bridge';
+const lastClosedPanesKey = 'felwood-bridge.lastClosedPanes';
 let BridgeTab = class BridgeTab extends tabby_core_1.BaseTabComponent {
+    snapshotPanes() {
+        return this.connections.map((group, side) => ({
+            active: group.indexOf(this.panels[side]),
+            tabs: group.map(({ profileId, directory, history }) => ({
+                profileId, directory, history: history.slice(-100),
+            })),
+        }));
+    }
     async getRecoveryToken() {
-        return { type: bridgeRecoveryType };
+        return { type: bridgeRecoveryType, panes: this.snapshotPanes() };
+    }
+    set savedPanes(panes) {
+        if (!Array.isArray(panes)) {
+            return;
+        }
+        this.connections.forEach((group, side) => {
+            const saved = panes[side];
+            if (!Array.isArray(saved?.tabs)) {
+                return;
+            }
+            const tabs = [];
+            for (const entry of saved.tabs) {
+                if (!entry || typeof entry.profileId !== 'string' || typeof entry.directory !== 'string') {
+                    continue;
+                }
+                const panel = new Panel();
+                panel.profileId = entry.profileId;
+                panel.directory = entry.directory || (entry.profileId ? '/' : (0, local_1.homeDirectory)());
+                if (Array.isArray(entry.history)) {
+                    panel.history = entry.history.filter(path => typeof path === 'string').slice(-100);
+                }
+                panel.edit(panel.directory);
+                if (panel.profileId) {
+                    panel.status = (0, language_1.t)('resumeConnection');
+                }
+                tabs.push(panel);
+            }
+            if (!tabs.length) {
+                return;
+            }
+            group.splice(0, group.length, ...tabs);
+            this.panels[side] = tabs[saved.active] ?? tabs[0];
+        });
     }
     tabColor(panel) {
         return this.profiles.find(profile => profile.id === panel.profileId)?.color ?? undefined;
@@ -131,6 +208,7 @@ let BridgeTab = class BridgeTab extends tabby_core_1.BaseTabComponent {
         const to = group.indexOf(target);
         if (!this.locked && from >= 0 && to >= 0) {
             group.splice(to, 0, group.splice(from, 1)[0]);
+            this.recoveryStateChangedHint.next();
         }
         this.draggingTab = undefined;
     }
@@ -187,6 +265,35 @@ let BridgeTab = class BridgeTab extends tabby_core_1.BaseTabComponent {
     terminalHost(panel) {
         return this.terminalHosts.find(container => container.element.nativeElement.parentElement.dataset.panel === String(panel.id));
     }
+    stepPaneWidth(step, event) {
+        event.preventDefault();
+        this.paneSplit = Math.max(15, Math.min(85, this.paneSplit + step));
+    }
+    resizePanes(event) {
+        if (event.button !== 0 || !event.isPrimary) {
+            return;
+        }
+        const grip = event.currentTarget;
+        const area = grip.parentElement;
+        const move = (next) => {
+            if (next.pointerId !== event.pointerId) {
+                return;
+            }
+            const rect = area.getBoundingClientRect();
+            if (rect.width) {
+                this.paneSplit = Math.max(15, Math.min(85, Math.round(100 * (next.clientX - rect.left) / rect.width)));
+            }
+        };
+        const finish = () => {
+            grip.removeEventListener('pointermove', move);
+            grip.removeEventListener('lostpointercapture', finish);
+        };
+        event.preventDefault();
+        grip.focus({ preventScroll: true });
+        grip.setPointerCapture(event.pointerId);
+        grip.addEventListener('pointermove', move);
+        grip.addEventListener('lostpointercapture', finish);
+    }
     resizeConsole(panel, event) {
         if (event.button !== 0) {
             return;
@@ -207,11 +314,15 @@ let BridgeTab = class BridgeTab extends tabby_core_1.BaseTabComponent {
         grip.addEventListener('lostpointercapture', finish);
         event.preventDefault();
     }
+    openCrumb(panel, path) {
+        this.focusList(panel);
+        void this.openDirectory(panel, path);
+    }
     focusList(panel) {
         this.fileLists.find(list => list.nativeElement.dataset.panel === String(panel.id))
             ?.nativeElement.focus({ preventScroll: true });
     }
-    activate(side, panel) {
+    activate(side, panel, connectOnSelect = false) {
         if (this.locked) {
             return;
         }
@@ -220,6 +331,16 @@ let BridgeTab = class BridgeTab extends tabby_core_1.BaseTabComponent {
         this.menu = null;
         this.view.detectChanges();
         this.focusList(panel);
+        this.recoveryStateChangedHint.next();
+        if (connectOnSelect && panel.profileId && !panel.sftp && !panel.busy) {
+            void this.resumeConnection(panel);
+        }
+    }
+    async resumeConnection(panel) {
+        await this.profilesReady;
+        if (this.connections.some(group => group.includes(panel))) {
+            await this.connect(panel, panel.directory, true);
+        }
     }
     closeConnection(side, panel) {
         if (this.locked) {
@@ -229,8 +350,11 @@ let BridgeTab = class BridgeTab extends tabby_core_1.BaseTabComponent {
         const index = group.indexOf(panel);
         panel.reset();
         group.splice(index, 1);
+        this.recoveryStateChangedHint.next();
         if (!group.length) {
-            group.push(new Panel());
+            const local = new Panel();
+            group.push(local);
+            void this.connect(local);
         }
         if (this.panels[side] === panel) {
             this.activate(side, group[Math.max(0, index - 1)]);
@@ -250,7 +374,26 @@ let BridgeTab = class BridgeTab extends tabby_core_1.BaseTabComponent {
         }
         event.preventDefault();
         event.stopPropagation();
-        this.activate(side, panel);
+        this.activate(side, panel, true);
+    }
+    get editorApplication() {
+        return localStorage.getItem('felwood-bridge.editorApplication') || '';
+    }
+    async chooseEditor() {
+        this.editorError = '';
+        try {
+            const application = await (0, local_1.pickEditorApplication)();
+            if (application) {
+                localStorage.setItem('felwood-bridge.editorApplication', application);
+            }
+        }
+        catch (error) {
+            this.editorError = String(error);
+        }
+    }
+    resetEditor() {
+        localStorage.removeItem('felwood-bridge.editorApplication');
+        this.editorError = '';
     }
     get autoUpload() {
         return localStorage.getItem('felwood-bridge.autoUpload') !== 'false';
@@ -291,25 +434,32 @@ let BridgeTab = class BridgeTab extends tabby_core_1.BaseTabComponent {
         this.panels = [new Panel(), new Panel()];
         this.activeSide = 0;
         this.connections = this.panels.map(panel => [panel]);
+        this.paneSplit = 50;
+        this.editorError = '';
         this.profiles = [];
         this.t = language_1.t;
         this.copyable = copy_1.copyable;
         this.copying = false;
         this.transferStatus = '';
+        this.settingsOpen = false;
+        this.transferError = '';
         this.menuOpen = false;
         this.rows = [];
+        this.waitingNames = [];
+        this.parallelLimits = [1, 2, 3, 4, 5, 6, 7, 8];
+        this.adjustSize = (delta) => {
+            if (this.expectedBytes !== undefined) {
+                this.expectedBytes += delta;
+            }
+        };
         this.lastPaint = 0;
         this.choices = new Map();
         this.transferredBytes = 0;
         this.recordBytes = (delta) => {
-            this.transferredBytes += delta;
             if (this.rows[0]) {
                 this.rows[0].bytes += delta;
             }
-            if (Date.now() - this.lastPaint >= 100) {
-                this.lastPaint = Date.now();
-                this.view.detectChanges();
-            }
+            this.recordTotal(delta);
         };
         this.checkTransfer = () => {
             if (this.job?.signal.aborted) {
@@ -320,12 +470,12 @@ let BridgeTab = class BridgeTab extends tabby_core_1.BaseTabComponent {
         this.formatSize = files_1.formatSize;
         this.permissions = files_1.permissions;
         this.actions = [
-            { id: 'copy', label: (0, language_1.t)('copy'), keys: ['F5'] },
-            { id: 'move', label: (0, language_1.t)('move'), keys: ['F6'] },
+            { id: 'copy', label: (0, language_1.t)('copy'), keys: ['⌃⌥C', 'F5'] },
+            { id: 'move', label: (0, language_1.t)('move'), keys: ['⌃⌥M', 'F6'] },
             { id: 'path', label: (0, language_1.t)('copyPath'), keys: ['⌥⌘C'] },
-            { id: 'download', label: (0, language_1.t)('downloadToMac'), keys: ['⇧F5'] },
-            { id: 'rename', label: (0, language_1.t)('rename'), keys: ['F2', '⇧F6'] },
-            { id: 'delete', label: (0, language_1.t)('delete'), keys: ['F8'] },
+            { id: 'download', label: (0, language_1.t)('downloadToMac'), keys: ['⌃⌥D', '⇧F5'] },
+            { id: 'rename', label: (0, language_1.t)('rename'), keys: ['⌃⌥R', 'F2', '⇧F6'] },
+            { id: 'delete', label: (0, language_1.t)('delete'), keys: ['⌃⌥Backspace', 'F8'] },
         ];
         this.menu = null;
         this.pending = null;
@@ -333,12 +483,16 @@ let BridgeTab = class BridgeTab extends tabby_core_1.BaseTabComponent {
         this.rights = null;
         this.setTitle('Felwood Bridge');
     }
-    async ngOnInit() { await this.loadProfiles(); }
+    async ngOnInit() {
+        this.profilesReady = this.loadProfiles();
+        const local = this.connections.flat().filter(panel => !panel.profileId);
+        await Promise.all([this.profilesReady, ...local.map(panel => this.connect(panel, panel.directory, true))]);
+    }
     async loadProfiles() {
         this.profiles = (await this.profilesService.getProfiles()).filter(p => p.type === 'ssh' && !p.isTemplate && p.id);
     }
     connectionName(panel) {
-        return this.profiles.find(profile => profile.id === panel.profileId)?.name ?? (0, language_1.t)('myComputer');
+        return this.profiles.find(profile => profile.id === panel.profileId)?.name ?? (panel.profileId || (0, language_1.t)('myComputer'));
     }
     recentBridgeIds() {
         try {
@@ -389,7 +543,9 @@ let BridgeTab = class BridgeTab extends tabby_core_1.BaseTabComponent {
     async selectConnection(panel, id, oppositeDirectory = this.panels[1 - this.panels.indexOf(panel)]?.directory) {
         panel.reset();
         panel.profileId = id;
+        this.updateFrequentPaths(panel);
         panel.directory = id ? '/' : (0, local_1.homeDirectory)();
+        this.recoveryStateChangedHint.next();
         panel.edit(panel.directory);
         const initial = oppositeDirectory || panel.directory;
         await this.connect(panel, initial, true);
@@ -403,6 +559,35 @@ let BridgeTab = class BridgeTab extends tabby_core_1.BaseTabComponent {
         }
         return (0, local_1.directoryPath)(panel.directory, input);
     }
+    updateFrequentPaths(panel, visited) {
+        const key = 'felwood-bridge.paths.' + (panel.profileId ? 'ssh.' + panel.profileId : 'local');
+        try {
+            let history = [];
+            const stored = JSON.parse(localStorage.getItem(key) || '[]');
+            if (Array.isArray(stored)) {
+                history = stored.filter(entry => entry && typeof entry.path === 'string' &&
+                    Number.isSafeInteger(entry.count) && Number.isFinite(entry.time));
+            }
+            if (visited) {
+                const previous = history.find(entry => entry.path === visited);
+                history = history.filter(entry => entry.path !== visited);
+                history.unshift({ path: visited, count: (previous?.count ?? 0) + 1, time: Date.now() });
+            }
+            history.sort((a, b) => b.count - a.count || b.time - a.time);
+            if (visited) {
+                localStorage.setItem(key, JSON.stringify(history.slice(0, 100)));
+            }
+            const paths = history.slice(0, 12).map(entry => entry.path);
+            for (const other of this.connections.flat()) {
+                if (other.profileId === panel.profileId) {
+                    other.frequentPaths = paths;
+                }
+            }
+        }
+        catch {
+            panel.frequentPaths = [];
+        }
+    }
     async openDirectory(panel, requested, remember = true) {
         if (this.copying || panel.busy) {
             return;
@@ -415,6 +600,8 @@ let BridgeTab = class BridgeTab extends tabby_core_1.BaseTabComponent {
         }
         const generation = panel.generation;
         panel.busy = true;
+        panel.refreshRevision++;
+        panel.refreshing = false;
         panel.edit(panel.draft);
         try {
             const saved = panel.listings.get(directory);
@@ -433,9 +620,14 @@ let BridgeTab = class BridgeTab extends tabby_core_1.BaseTabComponent {
             if (remember && panel.directory !== directory) {
                 panel.history.push(panel.directory);
             }
+            if (panel.directory !== directory) {
+                panel.filter = '';
+                this.updateFrequentPaths(panel, directory);
+            }
             panel.prefix = '';
             panel.marked.clear();
             panel.directory = directory;
+            this.recoveryStateChangedHint.next();
             panel.edit(directory);
             panel.selected = '';
             panel.files = entries;
@@ -468,6 +660,9 @@ let BridgeTab = class BridgeTab extends tabby_core_1.BaseTabComponent {
         if (this.shortcutIndex(event) >= 0 || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) {
             return;
         }
+        if (event.key === 'Tab') {
+            event.stopPropagation();
+        }
         const options = panel.suggestions;
         if (event.key === 'Enter') {
             event.preventDefault();
@@ -488,6 +683,7 @@ let BridgeTab = class BridgeTab extends tabby_core_1.BaseTabComponent {
             const step = event.key === 'ArrowUp' ? -1 : 1;
             panel.activeSuggestion = panel.activeSuggestion < 0 && step < 0 ? options.length - 1
                 : (panel.activeSuggestion + step + options.length) % options.length;
+            panel.draft = options[panel.activeSuggestion];
             return;
         }
         if (event.key !== 'Tab' || event.shiftKey) {
@@ -508,12 +704,39 @@ let BridgeTab = class BridgeTab extends tabby_core_1.BaseTabComponent {
         const parent = input.slice(0, slash);
         const prefix = input.slice(slash);
         try {
-            const entries = await access.readdir(this.resolvePath(panel, parent));
+            const directory = this.resolvePath(panel, parent);
+            const entries = await access.readdir(directory);
+            const matches = [];
+            for (const file of entries) {
+                if (revision !== panel.revision) {
+                    return;
+                }
+                if (file.name === '.' || file.name === '..' || !file.name.startsWith(prefix)) {
+                    continue;
+                }
+                if (file.isSymlink) {
+                    const path = (0, copy_1.child)(directory, file.name);
+                    try {
+                        const isDirectory = panel.profileId
+                            ? (await access.stat(path)).isDirectory
+                            : await (0, local_1.localDirectoryTarget)(path);
+                        if (!isDirectory) {
+                            continue;
+                        }
+                    }
+                    catch {
+                        continue;
+                    }
+                }
+                else if (!file.isDirectory) {
+                    continue;
+                }
+                matches.push(parent + file.name + '/');
+            }
             if (revision !== panel.revision) {
                 return;
             }
-            const matches = entries.filter(f => f.isDirectory && f.name !== '.' && f.name !== '..'
-                && f.name.startsWith(prefix)).map(f => parent + f.name + '/').sort();
+            matches.sort();
             if (!matches.length) {
                 panel.edit(input);
                 panel.status = (0, language_1.t)('noMatchingFolders');
@@ -543,7 +766,7 @@ let BridgeTab = class BridgeTab extends tabby_core_1.BaseTabComponent {
         }
         const generation = ++panel.generation;
         panel.busy = true;
-        panel.status = (0, language_1.t)('connectingViaSsh');
+        panel.status = panel.profileId ? (0, language_1.t)('connectingViaSsh') : (0, language_1.t)('opening') + ' ' + requested;
         try {
             if (!panel.profileId) {
                 let directory = (0, local_1.directoryPath)((0, local_1.homeDirectory)(), requested || '.');
@@ -561,7 +784,9 @@ let BridgeTab = class BridgeTab extends tabby_core_1.BaseTabComponent {
                 if (generation !== panel.generation) {
                     return;
                 }
+                this.updateFrequentPaths(panel, directory);
                 panel.directory = directory;
+                this.recoveryStateChangedHint.next();
                 panel.edit(directory);
                 panel.rememberListing(directory, entries);
                 panel.files = entries;
@@ -628,7 +853,9 @@ let BridgeTab = class BridgeTab extends tabby_core_1.BaseTabComponent {
                 if (generation !== panel.generation) {
                     return;
                 }
+                this.updateFrequentPaths(panel, directory);
                 panel.directory = directory;
+                this.recoveryStateChangedHint.next();
                 const display = directory === '.' ? '~' : directory;
                 panel.edit(display);
                 panel.rememberListing(directory, entries);
@@ -653,13 +880,35 @@ let BridgeTab = class BridgeTab extends tabby_core_1.BaseTabComponent {
             }
         }
     }
+    get parallelLimit() {
+        const value = Number(localStorage.getItem('felwood-bridge.parallelLimit'));
+        return this.parallelLimits.includes(value) ? value : 1;
+    }
+    set parallelLimit(value) {
+        if (this.parallelLimits.includes(value)) {
+            localStorage.setItem('felwood-bridge.parallelLimit', String(value));
+        }
+    }
+    get canClearTransferHistory() {
+        return this.job ? this.rows.some(row => row.state !== (0, language_1.t)('transferring'))
+            : !!(this.rows.length || this.waitingNames.length || this.transferStatus);
+    }
+    clearTransferHistory() {
+        if (this.job) {
+            this.rows = this.rows.filter(row => row.state === (0, language_1.t)('transferring'));
+            return;
+        }
+        this.rows = [];
+        this.waitingNames = [];
+        this.transferStatus = '';
+    }
     beginRow(name, size, route) {
         const previous = this.rows[0];
         if (previous?.state === (0, language_1.t)('transferring')) {
             previous.state = (0, language_1.t)('done');
         }
         this.rows.unshift({ name, route, size, bytes: 0, state: (0, language_1.t)('transferring') });
-        this.rows.length = Math.min(this.rows.length, 4);
+        this.view.detectChanges();
     }
     finishRows(state) {
         if (this.rows[0]?.state === (0, language_1.t)('transferring')) {
@@ -671,10 +920,20 @@ let BridgeTab = class BridgeTab extends tabby_core_1.BaseTabComponent {
     }
     startTransfer(message, expectedBytes) {
         this.job = new AbortController();
+        this.transferError = '';
         this.transferStatus = message;
         this.transferredBytes = 0;
         this.expectedBytes = expectedBytes;
         this.choices.clear();
+        this.rows = [];
+        this.waitingNames = [];
+    }
+    recordTotal(delta) {
+        this.transferredBytes += delta;
+        if (Date.now() - this.lastPaint >= 100) {
+            this.lastPaint = Date.now();
+            this.view.detectChanges();
+        }
     }
     cancelTransfer() {
         this.job?.abort();
@@ -764,7 +1023,7 @@ let BridgeTab = class BridgeTab extends tabby_core_1.BaseTabComponent {
         if (this.shortcutIndex(e) >= 0 || this.locked || p.busy || e.isComposing) {
             return;
         }
-        const key = e.code === 'KeyC' ? 'C' : e.key;
+        const key = /^Key[A-Z]$/.test(e.code) ? e.code.slice(3) : e.key;
         const shortcut = (e.ctrlKey ? '⌃' : '') + (e.shiftKey ? '⇧' : '') +
             (e.altKey ? '⌥' : '') + (e.metaKey ? '⌘' : '') + key;
         const action = this.actions.find(item => item.keys.includes(shortcut));
@@ -773,6 +1032,23 @@ let BridgeTab = class BridgeTab extends tabby_core_1.BaseTabComponent {
             e.stopPropagation();
             if (!e.repeat) {
                 this.choose(p, action.id);
+            }
+            return;
+        }
+        if (shortcut === '⌃⌥E' || shortcut === '⌃⌥N') {
+            e.preventDefault();
+            e.stopPropagation();
+            if (e.repeat) {
+                return;
+            }
+            if (shortcut === '⌃⌥N') {
+                this.newFolder(p);
+            }
+            else {
+                const file = p.files.find(f => f.name === p.selected);
+                if (file && !file.isDirectory) {
+                    void this.openItem(p, file);
+                }
             }
             return;
         }
@@ -805,6 +1081,7 @@ let BridgeTab = class BridgeTab extends tabby_core_1.BaseTabComponent {
         let next;
         if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
             e.preventDefault();
+            p.prefix = '';
             const step = e.key === 'ArrowDown' ? 1 : -1;
             next = p.files[Math.max(0, Math.min(p.files.length - 1, index + step))];
         }
@@ -819,9 +1096,7 @@ let BridgeTab = class BridgeTab extends tabby_core_1.BaseTabComponent {
         }
         else if (e.key.length === 1) {
             e.preventDefault();
-            const now = Date.now();
-            p.prefix = (now - p.lastTyped > 1200 ? '' : p.prefix) + e.key.toLocaleLowerCase();
-            p.lastTyped = now;
+            p.prefix += e.key.toLocaleLowerCase();
             next = p.files.find(f => f.name.toLocaleLowerCase().startsWith(p.prefix));
         }
         else if (e.key === 'Escape') {
@@ -845,30 +1120,92 @@ let BridgeTab = class BridgeTab extends tabby_core_1.BaseTabComponent {
             p.history.pop();
         }
     }
+    async downloadForEditor(p, source, directory, file) {
+        this.startTransfer((0, language_1.t)('downloadingForEditor', { name: file.name }), file.size);
+        this.beginRow(file.name, file.size, this.connectionName(p) + ':' + (0, copy_1.child)(directory, file.name) + ' → ' + (0, language_1.t)('myComputer'));
+        const row = this.rows[0];
+        try {
+            const local = await (0, local_1.editorDirectory)();
+            const path = (0, copy_1.child)(local, file.name);
+            row.route = this.connectionName(p) + ':' + (0, copy_1.child)(directory, file.name) + ' → ' + path;
+            const check = () => {
+                this.checkTransfer();
+                if (source !== p.sftp) {
+                    throw new Error((0, language_1.t)('connectionClosed'));
+                }
+            };
+            check();
+            await (0, copy_1.copyEntry)(source, directory, file, local_1.localFiles, local, file.name, check, undefined, {
+                snapshot: true, adjustSize: this.adjustSize, progress: this.recordBytes,
+                begin: (_, size) => { row.size = size; },
+                resized: size => { row.size = size; },
+            });
+            this.finishRows((0, language_1.t)('done'));
+            this.transferStatus = this.completedStatus((0, language_1.t)('downloadReady', { name: file.name }));
+            return path;
+        }
+        catch (error) {
+            this.finishRows(this.job?.signal.aborted ? (0, language_1.t)('canceled') : (0, language_1.t)('error'));
+            this.transferError = this.transferStatus = this.job?.signal.aborted ? (0, language_1.t)('canceled') : String(error);
+            throw error;
+        }
+        finally {
+            this.job = undefined;
+            this.view.detectChanges();
+        }
+    }
     async openItem(p, f) {
-        if (!p.sftp || this.locked || !(0, copy_1.copyable)(f)) {
+        if (!p.sftp || this.locked || (!f.isSymlink && !(0, copy_1.copyable)(f))) {
             return;
         }
-        if (f.isDirectory) {
+        if (!f.isSymlink && f.isDirectory) {
             await this.navigate(p, f.name);
             return;
         }
         try {
             const source = p.sftp;
             let path = (0, copy_1.child)(p.directory, f.name);
+            let directory = p.directory;
+            const alias = f.name;
+            if (f.isSymlink) {
+                if (p.profileId) {
+                    const session = p.tab?.sshSession;
+                    if (!session?.open) {
+                        throw new Error((0, language_1.t)('sshConnectionClosed'));
+                    }
+                    const result = await (0, remote_command_1.runChecked)(session.ssh, 'realpath -ze -- ' + (0, remote_command_1.quote)(path));
+                    if (!result.startsWith('/') || !result.endsWith('\0')) {
+                        throw new Error((0, language_1.t)('invalidFileName'));
+                    }
+                    path = result.slice(0, -1);
+                    f = await source.stat(path);
+                }
+                else {
+                    const resolved = await (0, local_1.resolveLocalLink)(path);
+                    path = resolved.fullPath;
+                    f = resolved;
+                }
+                if (source !== p.sftp || directory !== p.directory) {
+                    return;
+                }
+                if (f.isDirectory) {
+                    await this.navigate(p, alias);
+                    return;
+                }
+                if (!(0, copy_1.copyable)(f)) {
+                    throw new Error((0, language_1.t)('unsupportedItem') + path);
+                }
+                directory = path.slice(0, path.lastIndexOf('/')) || '/';
+            }
             if (p.profileId) {
-                const directory = p.directory;
                 const session = p.tab?.sshSession;
                 if (!session?.open) {
                     throw new Error((0, language_1.t)('sshConnectionClosed'));
                 }
-                const local = await (0, local_1.editorDirectory)();
-                await (0, copy_1.copyEntry)(source, directory, f, local_1.localFiles, local, f.name, () => {
-                    if (source !== p.sftp) {
-                        throw new Error((0, language_1.t)('connectionClosed'));
-                    }
-                });
-                path = (0, copy_1.child)(local, f.name);
+                if (this.locked) {
+                    return;
+                }
+                path = await this.downloadForEditor(p, source, directory, f);
                 const baseline = await (0, edited_file_1.digest)(path);
                 if (p.sftp !== source) {
                     throw new Error((0, language_1.t)('connectionClosed'));
@@ -895,10 +1232,10 @@ let BridgeTab = class BridgeTab extends tabby_core_1.BaseTabComponent {
                 this.edited.push(doc);
                 p.status = (0, language_1.t)('localCopyForEditing') + path;
             }
-            await (0, local_1.openEditor)(path);
+            await (0, local_1.openEditor)(path, this.editorApplication);
         }
         catch (error) {
-            p.status = String(error);
+            p.errorStatus = p.status = String(error);
         }
     }
     async uploadEdit(doc) {
@@ -922,7 +1259,7 @@ let BridgeTab = class BridgeTab extends tabby_core_1.BaseTabComponent {
         }
         catch (error) {
             this.finishRows(this.job?.signal.aborted ? (0, language_1.t)('canceled') : (0, language_1.t)('error'));
-            this.transferStatus = (0, language_1.t)('notSaved') + String(error);
+            this.transferError = this.transferStatus = (0, language_1.t)('notSaved') + String(error);
             if (doc.current === version || this.job?.signal.aborted) {
                 doc.error = String(error);
             }
@@ -982,9 +1319,23 @@ let BridgeTab = class BridgeTab extends tabby_core_1.BaseTabComponent {
         this.menu.y = Math.max(0, Math.min(event.clientY, window.innerHeight - element.offsetHeight - 4));
         element.querySelector('button')?.focus();
     }
+    disabledReason(p, kind) {
+        if (this.locked || p.busy) {
+            return (0, language_1.t)('operationBusy');
+        }
+        if (!p.sftp) {
+            return (0, language_1.t)('connectSource');
+        }
+        if (!p.marked.size || (kind === 'rename' && p.marked.size !== 1)) {
+            return (0, language_1.t)('selectItems');
+        }
+        if (['copy', 'move'].includes(kind) && !this.panels[1 - this.panels.indexOf(p)]?.sftp) {
+            return (0, language_1.t)('connectDestination');
+        }
+        return '';
+    }
     unavailable(p, kind) {
-        return this.locked || p.busy || !p.sftp || !p.marked.size || (kind === 'rename' && p.marked.size !== 1)
-            || (['copy', 'move'].includes(kind) && !this.panels[1 - this.panels.indexOf(p)].sftp);
+        return !!this.disabledReason(p, kind);
     }
     choose(p, kind) {
         this.menu = null;
@@ -1096,22 +1447,39 @@ let BridgeTab = class BridgeTab extends tabby_core_1.BaseTabComponent {
             panel.listings.clear();
         }
     }
-    async refresh(p) {
+    async refresh(p, manual = false) {
         const access = p.sftp;
         const directory = p.directory;
-        if (!access) {
+        if (!access || (manual && p.refreshing)) {
             return;
+        }
+        const revision = ++p.refreshRevision;
+        const showFeedback = manual || p.refreshing;
+        const current = () => revision === p.refreshRevision && access === p.sftp && directory === p.directory;
+        if (showFeedback) {
+            p.refreshing = true;
+            p.status = '';
+            this.view.detectChanges();
         }
         try {
             const entries = await access.readdir(directory);
-            if (access === p.sftp && directory === p.directory) {
-                p.rememberListing(directory, entries);
-                p.files = entries;
-                p.status = '';
+            if (!current()) {
+                return;
             }
+            p.rememberListing(directory, entries);
+            p.files = entries;
+            p.status = showFeedback ? this.completedStatus((0, language_1.t)('listingUpdated')) : '';
         }
         catch (error) {
-            p.status = String(error);
+            if (current()) {
+                p.errorStatus = p.status = String(error);
+            }
+        }
+        finally {
+            if (current() && showFeedback) {
+                p.refreshing = false;
+                this.view.detectChanges();
+            }
         }
     }
     async folderSize(p, file) {
@@ -1132,7 +1500,7 @@ let BridgeTab = class BridgeTab extends tabby_core_1.BaseTabComponent {
         catch (error) {
             sizes.delete(file.name);
             if (sizes === p.folderSizes) {
-                p.status = String(error);
+                p.errorStatus = p.status = String(error);
             }
         }
     }
@@ -1156,7 +1524,7 @@ let BridgeTab = class BridgeTab extends tabby_core_1.BaseTabComponent {
         catch (error) {
             if (version === p.sizeVersion) {
                 p.weight = '';
-                p.status = String(error);
+                p.errorStatus = p.status = String(error);
             }
         }
     }
@@ -1170,15 +1538,35 @@ let BridgeTab = class BridgeTab extends tabby_core_1.BaseTabComponent {
         const names = [...p.marked];
         const selected = p.files.filter(file => p.marked.has(file.name));
         const total = selected.some(file => file.isDirectory) ? undefined : selected.reduce((sum, file) => sum + file.size, 0);
-        this.startTransfer((0, language_1.t)('preparingTransfer'), total);
+        this.startTransfer(kind === 'download' ? (0, language_1.t)('downloadingSelection', { count: names.length }) : (0, language_1.t)('preparingTransfer'), total);
+        this.waitingNames = names.slice();
+        this.view.detectChanges();
         let skipped = 0;
         this.working = true;
         let completed = 0;
+        const active = new Set();
+        const reserved = new Set(names);
+        const limit = this.parallelLimit;
+        let failure;
+        let refreshes = Promise.resolve();
         try {
             for (const name of names) {
+                // Встроенный Zone.js в Tabby перебирает задачи по длине массива.
+                if (active.size >= limit) {
+                    await Promise.race([...active]);
+                }
+                if (failure) {
+                    throw failure;
+                }
                 const file = p.files.find(f => f.name === name);
                 if (!file || !(0, copy_1.copyable)(file)) {
                     throw new Error((0, language_1.t)('unsupportedItem') + name);
+                }
+                if (file.isDirectory) {
+                    await Promise.all([...active]);
+                    if (failure) {
+                        throw failure;
+                    }
                 }
                 const check = () => { this.checkTransfer(); if (p.sftp !== access || directory !== p.directory) {
                     throw new Error((0, language_1.t)('connectionClosed'));
@@ -1214,12 +1602,15 @@ let BridgeTab = class BridgeTab extends tabby_core_1.BaseTabComponent {
                     this.conflict = undefined;
                     check();
                     if (choice === 'cancel') {
+                        this.job?.abort();
                         throw new Error((0, language_1.t)('transferCanceled'));
                     }
                     if (choice === 'skip') {
                         if (this.expectedBytes !== undefined) {
                             this.expectedBytes -= file.size;
                         }
+                        this.waitingNames.shift();
+                        this.rows.unshift({ name, route: destination, size: file.size, bytes: 0, state: (0, language_1.t)('skippedItem') });
                         skipped++;
                         continue;
                     }
@@ -1227,7 +1618,8 @@ let BridgeTab = class BridgeTab extends tabby_core_1.BaseTabComponent {
                         let suffix = 2;
                         do {
                             output = name + ' (' + suffix++ + ')';
-                        } while (entries.some(f => f.name === output));
+                        } while (reserved.has(output) || entries.some(f => f.name === output));
+                        reserved.add(output);
                     }
                     else if (choice === 'replace' && canReplace) {
                         const client = other.tab?.sshSession?.ssh;
@@ -1240,13 +1632,44 @@ let BridgeTab = class BridgeTab extends tabby_core_1.BaseTabComponent {
                     }
                 }
                 check();
+                this.waitingNames.shift();
+                if (!file.isDirectory && kind !== 'move') {
+                    const row = { name, route: this.connectionName(p) + ':' + sourcePath + ' → ' + (0, copy_1.child)(destination, output),
+                        size: file.size, bytes: 0, state: (0, language_1.t)('transferring') };
+                    this.rows.unshift(row);
+                    this.view.detectChanges();
+                    const task = (0, copy_1.copyEntry)(access, directory, file, target, destination, output, () => {
+                        check();
+                        if (kind !== 'download' && other.sftp !== target) {
+                            throw new Error((0, language_1.t)('connectionClosed'));
+                        }
+                    }, undefined, {
+                        snapshot: true, adjustSize: this.adjustSize, replace,
+                        resized: size => { row.size = size; },
+                        begin: (_, size) => { row.size = size; },
+                        progress: delta => { row.bytes += delta; this.recordTotal(delta); },
+                    }).then(async () => {
+                        row.state = (0, language_1.t)('done');
+                        completed++;
+                        if (other.sftp === target && other.directory === destination) {
+                            other.listings.clear();
+                            refreshes = refreshes.then(() => this.refresh(other));
+                            await refreshes;
+                        }
+                    }).catch(error => {
+                        row.state = this.job?.signal.aborted ? (0, language_1.t)('canceled') : (0, language_1.t)('error');
+                        failure ?? (failure = error instanceof Error ? error : new Error(String(error)));
+                    }).finally(() => { active.delete(task); this.view.detectChanges(); });
+                    active.add(task);
+                    continue;
+                }
                 if (kind === 'download') {
-                    await (0, copy_1.copyEntry)(access, directory, file, local_1.localFiles, destination, output, check, undefined, { progress: this.recordBytes, begin: (n, size, from, to) => this.beginRow(n, size, this.connectionName(p) + ':' + from + ' → ' + to), replace });
+                    await (0, copy_1.copyEntry)(access, directory, file, local_1.localFiles, destination, output, check, undefined, { snapshot: true, adjustSize: this.adjustSize, progress: this.recordBytes, begin: (n, size, from, to) => this.beginRow(n, size, this.connectionName(p) + ':' + from + ' → ' + to), replace });
                 }
                 else {
                     const snapshot = kind === 'move' ? await (0, files_1.inventory)(access, directory, [file], check) : [];
                     p.selected = name;
-                    if (await this.copySelected(index, output, undefined, replace) === undefined) {
+                    if (await this.copySelected(index, output, undefined, replace, kind !== 'move') === undefined) {
                         throw new Error(this.transferStatus);
                     }
                     if (kind === 'move') {
@@ -1267,17 +1690,25 @@ let BridgeTab = class BridgeTab extends tabby_core_1.BaseTabComponent {
                 this.finishRows((0, language_1.t)('done'));
                 completed++;
             }
+            await Promise.all([...active]);
+            if (failure) {
+                throw failure;
+            }
             this.transferStatus = this.completedStatus((kind === 'download' ? (0, language_1.t)('downloadedToDownloads') : (0, language_1.t)('processed')) + completed + (skipped ? (0, language_1.t)('skipped') + skipped : ''));
         }
         catch (error) {
+            await Promise.all([...active]);
             this.finishRows(this.job?.signal.aborted ? (0, language_1.t)('canceled') : (0, language_1.t)('error'));
-            this.transferStatus = (0, language_1.t)('processedCount', { completed, total: names.length }) + '. ' + String(error);
+            this.transferError = this.transferStatus = (0, language_1.t)('processedCount', { completed, total: names.length }) + '. ' + String(error);
         }
         finally {
-            this.invalidateListings();
-            await this.refresh(p);
+            if (kind === 'move') {
+                p.listings.clear();
+                await this.refresh(p);
+            }
             this.working = false;
             this.job = undefined;
+            this.view.detectChanges();
         }
     }
     endpoint(panel) {
@@ -1288,7 +1719,7 @@ let BridgeTab = class BridgeTab extends tabby_core_1.BaseTabComponent {
         return { alias: session.profile.name, host: session.profile.options.host,
             port: session.profile.options.port ?? 22, user: session.authUsername };
     }
-    async copySelected(index, name, archiveOverride, replace) {
+    async copySelected(index, name, archiveOverride, replace, snapshot = true) {
         const source = this.panels[index];
         const target = this.panels[1 - index];
         const file = source.files.find(entry => entry.name === source.selected);
@@ -1353,14 +1784,13 @@ let BridgeTab = class BridgeTab extends tabby_core_1.BaseTabComponent {
                 }
             }
             else {
-                bytes = await (0, copy_1.copyEntry)(from, source.directory, file, to, target.directory, name ?? file.name, check, plan, { progress: this.recordBytes, begin: (n, size, from, to) => this.beginRow(n, size, this.connectionName(source) + ':' + from + ' → ' + this.connectionName(target) + ':' + to), replace });
+                bytes = await (0, copy_1.copyEntry)(from, source.directory, file, to, target.directory, name ?? file.name, check, plan, { snapshot, adjustSize: this.adjustSize, progress: this.recordBytes, begin: (n, size, from, to) => this.beginRow(n, size, this.connectionName(source) + ':' + from + ' → ' + this.connectionName(target) + ':' + to), replace });
             }
             this.transferStatus = (archive ? (0, language_1.t)('archiveBytesTransferred') : (remotePair ? (0, language_1.t)('bytesCopiedViaSftp') : (0, language_1.t)('bytesCopied'))) + bytes;
-            const entries = await to.readdir(target.directory);
-            this.invalidateListings();
+            target.listings.clear();
             if (target.sftp === to) {
-                target.rememberListing(target.directory, entries);
-                target.files = entries;
+                await this.refresh(target);
+                this.view.detectChanges();
             }
             if (ownJob) {
                 this.transferStatus = this.completedStatus(this.transferStatus);
@@ -1379,6 +1809,12 @@ let BridgeTab = class BridgeTab extends tabby_core_1.BaseTabComponent {
         }
     }
     destroy(skipDestroyedEvent = false) {
+        try {
+            localStorage.setItem(lastClosedPanesKey, JSON.stringify(this.snapshotPanes()));
+        }
+        catch (error) {
+            console.warn('Felwood Bridge: could not save closed tabs', error);
+        }
         clearTimeout(this.editTimer);
         for (const doc of this.edited) {
             doc.stop();
@@ -1414,8 +1850,8 @@ let BridgeRecovery = class BridgeRecovery extends tabby_core_1.TabRecoveryProvid
     async applicableTo(token) {
         return token.type === bridgeRecoveryType;
     }
-    async recover() {
-        return { type: BridgeTab };
+    async recover(token) {
+        return { type: BridgeTab, inputs: { savedPanes: token.panes } };
     }
 };
 BridgeRecovery = __decorate([
@@ -1428,7 +1864,16 @@ let BridgeButton = class BridgeButton extends tabby_core_1.ToolbarButtonProvider
     }
     provide() {
         return [{ title: 'Felwood Bridge', icon: '<svg viewBox="0 0 24 24"><path fill="currentColor" d="M2 4h20v16H2zm2 2v12h7V6zm9 0v12h7V6z"/></svg>',
-                click: () => this.application.openNewTab({ type: BridgeTab }) }];
+                click: () => {
+                    let panes;
+                    try {
+                        panes = JSON.parse(localStorage.getItem(lastClosedPanesKey) ?? 'null');
+                    }
+                    catch (error) {
+                        console.warn('Felwood Bridge: could not read closed tabs', error);
+                    }
+                    return this.application.openNewTab({ type: BridgeTab, inputs: { savedPanes: panes } });
+                } }];
     }
 };
 BridgeButton = __decorate([

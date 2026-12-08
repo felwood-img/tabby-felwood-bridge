@@ -1,0 +1,24 @@
+name: Publish plugin to npm
+on:
+  release:
+    types: [published]
+permissions:
+  contents: read
+  id-token: write
+jobs:
+  publish:
+    if: ${{ !github.event.release.prerelease }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          registry-url: https://registry.npmjs.org
+      - name: Verify release tag and publish the built plugin
+        working-directory: tabby-felwood-bridge
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          node -e "const p = require('./package.json'); if (p.name !== 'tabby-felwood-bridge' || process.env.RELEASE_TAG !== 'v' + p.version) process.exit(1); require.resolve('./' + p.main)"
+          npx --yes --package=npm@11 -- npm publish --access public --provenance
