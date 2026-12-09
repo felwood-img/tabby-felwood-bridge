@@ -31,6 +31,10 @@ The arrow at the right of the path field lists the 12 most frequently visited fo
 
 Opening a remote log shows download progress in Transfers and supports cancellation. Appends during the download are left for the next copy.
 
+Right-click selected files and folders to create a tar.gz archive in the current pane. Extract tar, compressed tar, ZIP or gzip into a new folder. Both actions run on the selected host and require Python 3; links and special files are rejected.
+
+Right-click a connection tab to duplicate it in the same folder with an independent session. Drag a tab onto the opposite tab bar to move its existing connection.
+
 Drag the divider to resize the panes. Double-click it to restore equal widths.
 
 In either pane, filter names with a substring or a wildcard such as `catalina.*`. Click a path segment to return keyboard focus to the list. Arrow keys or Escape clear the type-ahead search. Open a symbolic link to enter its directory or edit its target. Remote link editing requires GNU realpath.
@@ -77,6 +81,10 @@ When reopened from the toolbar, Felwood Bridge restores the last closed layout, 
 
 При открытии удалённого лога в редакторе строка «Передачи» показывает прогресс скачивания и позволяет его отменить. Строки, дописанные во время скачивания, попадут в следующую копию.
 
+Выберите файлы и папки и нажмите «Заархивировать» в контекстном меню. Архив tar.gz создаётся в текущем каталоге. «Распаковать» открывает tar, сжатый tar, ZIP или gzip в новой папке. Обе операции выполняются на выбранной стороне и требуют Python 3. Ссылки и специальные файлы не поддерживаются.
+
+Правый щелчок по вкладке → «Клонировать подключение» открывает независимую сессию в том же каталоге. Перетащите вкладку на полосу вкладок противоположной панели, чтобы перенести действующее подключение.
+
 Перетащите разделитель, чтобы изменить ширину панелей. Двойной щелчок возвращает им одинаковую ширину.
 
 В каждой панели можно фильтровать имена по подстроке или маске вроде `catalina.*`. Клик по сегменту пути возвращает фокус списку. Стрелки или Escape сбрасывают поиск набором. По симлинку можно открыть каталог или редактировать целевой файл. Для редактирования по ссылке на сервере нужен GNU realpath.
@@ -92,3 +100,7 @@ Felwood Bridge использует первый предпочтительны�
 Чтобы добавить язык, скопируйте `src/locales/en.json` в файл с кодом языка, переведите значения, сохраняя ключи и параметры вида `{target}`. Подключите словарь в `src/language.ts` и выполните `npm run build`. Региональные варианты используют общий словарь языка, а отсутствующие ключи — английский текст.
 
 При открытии по иконке Felwood Bridge возвращает вкладки последнего закрытого окна и до 100 переходов для кнопки «Назад» в каждой вкладке. Если в Tabby включено восстановление вкладок, после перезапуска Felwood Bridge восстанавливает порядок вкладок, выбранную вкладку и последний каталог каждой вкладки в обеих панелях. Локальные папки открываются сразу. Для подключения по SSH нажмите на нужную вкладку.
+
+При копировании отдельных файлов можно открывать другие каталоги в панелях. Источник и назначение фиксируются при запуске. Общая строка показывает среднюю скорость, а завершённые строки — местную дату и время завершения с точностью до секунды.
+
+После ошибки чтения при скачивании отдельного файла по SSH на Mac повторите операцию в ту же папку в том же окне Felwood Bridge. Для докачки плагин использует Python 3 на сервере и сверяет SHA-256 полученной части. Если содержимое изменилось или Python 3 отсутствует, скачивание начинается заново.

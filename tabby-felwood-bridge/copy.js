@@ -82,11 +82,12 @@ async function copyFile(source, directory, file, target, destination, name, chec
         await target.rmdir(staging);
     }
 }
-async function inspectTree(source, directory, file, destination, name, checkConnection) {
+async function inspectTree(source, directory, file, destination, name, checkConnection, allowLinks = false) {
     const root = child(directory, file.name);
     const output = child(destination, name);
     // Сначала фиксируем дерево источника, чтобы создаваемые каталоги не попали в обход.
     const pending = [{ from: root, to: output }];
+    let hasLinks = false;
     const directories = [];
     const files = [];
     while (pending.length) {
@@ -95,6 +96,10 @@ async function inspectTree(source, directory, file, destination, name, checkConn
         directories.push(current.to);
         for (const entry of await source.readdir(current.from)) {
             if (entry.name === '.' || entry.name === '..') {
+                continue;
+            }
+            if (allowLinks && entry.isSymlink) {
+                hasLinks = true;
                 continue;
             }
             if (!copyable(entry)) {
@@ -108,13 +113,13 @@ async function inspectTree(source, directory, file, destination, name, checkConn
             }
         }
     }
-    return { directories, files };
+    return { directories, files, hasLinks };
 }
 exports.inspectTree = inspectTree;
 function preferArchive(tree) {
     const count = tree.files.length;
     const total = tree.files.reduce((sum, item) => sum + item.entry.size, 0);
-    return count > 1 && total <= count * 256 * 1024;
+    return tree.hasLinks || (count > 1 && total <= count * 256 * 1024);
 }
 exports.preferArchive = preferArchive;
 async function copyEntry(source, directory, file, target, destination, name, checkConnection, plan, options = {}) {

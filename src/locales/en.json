@@ -1,4 +1,15 @@
 {
+  "retryDownload": "Repeat the download to the same folder to resume.",
+  "speedPerSecond": "{size}/s",
+  "archiveItems": "Create archive",
+  "extractArchive": "Extract archive",
+  "selectArchive": "Select one archive",
+  "archiveName": "Archive name (.tar.gz)",
+  "extractFolder": "New extraction folder",
+  "archiving": "Creating archive…",
+  "extracting": "Extracting…",
+
+  "cloneConnection": "Duplicate connection",
   "refreshingDirectory": "Refreshing",
   "listingUpdated": "List updated",
   "downloadingForEditor": "Downloading for editor: {name}",

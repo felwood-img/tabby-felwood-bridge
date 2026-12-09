@@ -91,11 +91,12 @@ async function copyFile (
 }
 
 export async function inspectTree (source: FileAccess, directory: string, file: SFTPFile,
-    destination: string, name: string, checkConnection: () => void) {
+    destination: string, name: string, checkConnection: () => void, allowLinks = false) {
     const root = child(directory, file.name)
     const output = child(destination, name)
     // Сначала фиксируем дерево источника, чтобы создаваемые каталоги не попали в обход.
     const pending = [{ from: root, to: output }]
+    let hasLinks = false
     const directories: string[] = []
     const files: { from: string, to: string, entry: SFTPFile }[] = []
     while (pending.length) {
@@ -104,6 +105,7 @@ export async function inspectTree (source: FileAccess, directory: string, file: 
         directories.push(current.to)
         for (const entry of await source.readdir(current.from)) {
             if (entry.name === '.' || entry.name === '..') { continue }
+            if (allowLinks && entry.isSymlink) { hasLinks = true; continue }
             if (!copyable(entry)) { throw new Error(t('unsupportedType') + entry.name) }
             if (entry.isDirectory) {
                 pending.push({ from: child(current.from, entry.name), to: child(current.to, entry.name) })
@@ -112,13 +114,13 @@ export async function inspectTree (source: FileAccess, directory: string, file: 
             }
         }
     }
-    return { directories, files }
+    return { directories, files, hasLinks }
 }
 
 export function preferArchive (tree: Awaited<ReturnType<typeof inspectTree>>): boolean {
     const count = tree.files.length
     const total = tree.files.reduce((sum, item) => sum + item.entry.size, 0)
-    return count > 1 && total <= count * 256 * 1024
+    return tree.hasLinks || (count > 1 && total <= count * 256 * 1024)
 }
 
 export async function copyEntry (

@@ -25,7 +25,7 @@ To download the npm archive directly, run `npm pack tabby-felwood-bridge`. For m
 - **Shift+Tab** switches panes. **F5** copies the selection to the other pane and **F6** moves it. Expand **Transfers** for progress and cancellation.
 - If a name already exists, replace the file, skip it, or keep both. You can apply your choice to similar conflicts for the rest of the operation.
 - **F4** opens a remote file in your editor using a working copy in `~/Downloads/Felwood Bridge`. In **Transfers**, choose automatic upload after saving or confirmation before uploading.
-- Choose **SFTP** for ordinary transfers. **tar** streams a directory through OpenSSH and requires GNU tar on both servers and matching aliases in your Mac’s SSH configuration. **Auto** chooses based on directory contents.
+- **tar** streams a directory through the two active Tabby SSH connections. It requires tar on both servers and Python 3 on the source. **Auto** uses tar for directory trees with symbolic links or many small files.
 
 | Transfer progress | Name conflict |
 | --- | --- |
@@ -73,7 +73,7 @@ Felwood Bridge — двухпанельный файловый менеджер 
 - **Shift+Tab** меняет активную панель. **F5** копирует выделение в противоположную панель, **F6** перемещает. Нижняя строка «Передачи» раскрывает прогресс и отмену операции.
 - При совпадении имён можно заменить файл, пропустить его или сохранить оба. Флажок применяет выбор к остальным похожим конфликтам текущей операции.
 - **F4** открывает удалённый файл в локальном редакторе. Для редактирования создаётся рабочая копия в `~/Downloads/Felwood Bridge`. В меню «Передачи» можно переключить автоматическую обратную загрузку на подтверждение.
-- Для обычной передачи выберите **SFTP**. Режим **tar** передаёт папку потоком через системный OpenSSH. Он требует доступных команд tar и одноимённых SSH-псевдонимов в локальной конфигурации OpenSSH. Режим **Авто** выбирает способ для папки по её содержимому.
+- **tar** передаёт каталог через два открытых SSH-соединения Tabby. Нужен tar на обоих серверах и Python 3 на источнике. **Авто** выбирает tar для деревьев с символьными ссылками или множеством мелких файлов.
 
 | Очередь во время копирования | Выбор при совпадении имён |
 | --- | --- |
