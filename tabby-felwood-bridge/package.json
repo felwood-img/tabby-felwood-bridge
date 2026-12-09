@@ -1,6 +1,6 @@
 {
   "name": "tabby-felwood-bridge",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Two-pane SFTP file manager for Tabby on macOS. Stream server-to-server transfers, copy files in parallel, and edit remote files locally.",
   "author": "Felwood Bridge",
   "keywords": [

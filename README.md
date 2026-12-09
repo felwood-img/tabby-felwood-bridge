@@ -12,6 +12,11 @@ Open **Settings → Plugins → Available**, search for **felwood**, select **fe
 
 To download the npm archive directly, run `npm pack tabby-felwood-bridge`. For manual installation, you can also download the [release ZIP](https://github.com/felwood-img/tabby-felwood-bridge/releases/latest). Extract its `tabby-felwood-bridge` folder into the `node_modules` subdirectory of Tabby’s plugins folder (**Settings → Plugins → Plugins folder**). Create `node_modules` if needed, then restart Tabby.
 
+## New in 0.3.0
+
+- Resume interrupted SSH downloads to your Mac and see transfer speed and completion times.
+- Copy folders through active Tabby SSH sessions, create and extract archives, and duplicate or move connection tabs between panes.
+
 ## New in 0.2.0
 
 - Copy up to eight selected files at once (default one). Follow progress, cancel a transfer, or open a growing log while the server keeps writing.
@@ -47,6 +52,11 @@ The built plugin is in `tabby-felwood-bridge/`.
 ## Русский
 
 Felwood Bridge — двухпанельный файловый менеджер для Tabby. Откройте SSH-профиль слева, другой профиль справа и нажмите **F5**, чтобы скопировать выделенные файлы или папки между серверами. Данные проходят через Mac потоком. Приватные ключи остаются на компьютере, промежуточный файл для такого копирования не создаётся.
+
+### Новое в 0.3.0
+
+- Докачка на Mac после обрыва SSH, скорость передачи и время завершения каждого файла.
+- Передача папок через открытые SSH-сессии Tabby, создание и распаковка архивов, клонирование вкладок и перенос между панелями.
 
 ### Новое в 0.2.0
 

@@ -4,13 +4,18 @@
 
 Felwood Bridge is a two-pane file manager for Tabby. Open an SSH profile on each side, select files or folders, and press **F5** to copy them between servers. Data streams through your Mac. Private keys stay on your computer, and the transfer requires no temporary file on its SSD.
 
-![Two panes with demo profiles](https://raw.githubusercontent.com/felwood-img/tabby-felwood-bridge/v0.2.0/screenshots/01-panels.png)
+![Two panes with demo profiles](https://raw.githubusercontent.com/felwood-img/tabby-felwood-bridge/v0.3.0/screenshots/01-panels.png)
 
 ## Install from npm in Tabby
 
 Open **Settings → Plugins → Available**, search for **felwood**, select **felwood-bridge**, and click **Get**. Restart Tabby and click **Felwood Bridge** in the toolbar. Developed with Tabby 1.0.238 on Apple Silicon. [Package on npm](https://www.npmjs.com/package/tabby-felwood-bridge)
 
 To download the npm archive directly, run `npm pack tabby-felwood-bridge`. For manual installation, you can also download the [release ZIP](https://github.com/felwood-img/tabby-felwood-bridge/releases/latest). Extract its `tabby-felwood-bridge` folder into the `node_modules` subdirectory of Tabby’s plugins folder (**Settings → Plugins → Plugins folder**). Create `node_modules` if needed, then restart Tabby.
+
+## New in 0.3.0
+
+- Resume interrupted SSH downloads to your Mac and see transfer speed and completion times.
+- Copy folders through active Tabby SSH sessions, create and extract archives, and duplicate or move connection tabs between panes.
 
 ## New in 0.2.0
 
@@ -29,9 +34,9 @@ To download the npm archive directly, run `npm pack tabby-felwood-bridge`. For m
 
 | Transfer progress | Name conflict |
 | --- | --- |
-| ![Transfer queue](https://raw.githubusercontent.com/felwood-img/tabby-felwood-bridge/v0.2.0/screenshots/02-transfer.png) | ![Name conflict](https://raw.githubusercontent.com/felwood-img/tabby-felwood-bridge/v0.2.0/screenshots/03-conflict.png) |
+| ![Transfer queue](https://raw.githubusercontent.com/felwood-img/tabby-felwood-bridge/v0.3.0/screenshots/02-transfer.png) | ![Name conflict](https://raw.githubusercontent.com/felwood-img/tabby-felwood-bridge/v0.3.0/screenshots/03-conflict.png) |
 
-Screenshots use fictional profiles, files and progress values. See the [feature guide](https://github.com/felwood-img/tabby-felwood-bridge/blob/v0.2.0/FEATURES.md), [architecture notes](https://github.com/felwood-img/tabby-felwood-bridge/blob/v0.2.0/ARCHITECTURE.md) and [interface checks](https://github.com/felwood-img/tabby-felwood-bridge/blob/v0.2.0/design-qa.md).
+Screenshots use fictional profiles, files and progress values. See the [feature guide](https://github.com/felwood-img/tabby-felwood-bridge/blob/v0.3.0/FEATURES.md), [architecture notes](https://github.com/felwood-img/tabby-felwood-bridge/blob/v0.3.0/ARCHITECTURE.md) and [interface checks](https://github.com/felwood-img/tabby-felwood-bridge/blob/v0.3.0/design-qa.md).
 
 ## Build from source
 
@@ -48,6 +53,11 @@ The built plugin is in `tabby-felwood-bridge/`.
 
 Felwood Bridge — двухпанельный файловый менеджер для Tabby. Откройте SSH-профиль слева, другой профиль справа и нажмите **F5**, чтобы скопировать выделенные файлы или папки между серверами. Данные проходят через Mac потоком. Приватные ключи остаются на компьютере, промежуточный файл для такого копирования не создаётся.
 
+### Новое в 0.3.0
+
+- Докачка на Mac после обрыва SSH, скорость передачи и время завершения каждого файла.
+- Передача папок через открытые SSH-сессии Tabby, создание и распаковка архивов, клонирование вкладок и перенос между панелями.
+
 ### Новое в 0.2.0
 
 - Копируйте до восьми выбранных файлов одновременно. По умолчанию передаётся один файл. В очереди виден прогресс, передачу можно отменить, а растущий лог можно скачать для просмотра.
@@ -55,7 +65,7 @@ Felwood Bridge — двухпанельный файловый менеджер 
 - При открытии по иконке восстанавливаются вкладки обеих панелей, пути и история переходов. SSH подключается при выборе вкладки.
 - Ширину панелей можно менять. Доступны фильтр по маске `catalina.*`, дополнение пути по Tab и открытие симлинков. На Mac **Control+Option+C** копирует, **Control+Option+E** открывает редактор.
 
-![Две панели с демонстрационными профилями](https://raw.githubusercontent.com/felwood-img/tabby-felwood-bridge/v0.2.0/screenshots/01-panels.png)
+![Две панели с демонстрационными профилями](https://raw.githubusercontent.com/felwood-img/tabby-felwood-bridge/v0.3.0/screenshots/01-panels.png)
 
 ## Установка через Tabby или из ZIP
 
@@ -77,9 +87,9 @@ Felwood Bridge — двухпанельный файловый менеджер 
 
 | Очередь во время копирования | Выбор при совпадении имён |
 | --- | --- |
-| ![Прогресс передачи](https://raw.githubusercontent.com/felwood-img/tabby-felwood-bridge/v0.2.0/screenshots/02-transfer.png) | ![Конфликт имён](https://raw.githubusercontent.com/felwood-img/tabby-felwood-bridge/v0.2.0/screenshots/03-conflict.png) |
+| ![Прогресс передачи](https://raw.githubusercontent.com/felwood-img/tabby-felwood-bridge/v0.3.0/screenshots/02-transfer.png) | ![Конфликт имён](https://raw.githubusercontent.com/felwood-img/tabby-felwood-bridge/v0.3.0/screenshots/03-conflict.png) |
 
-На снимках используются вымышленные профили, файлы и данные прогресса. Подробнее о командах и возможностях см. в [FEATURES.md](https://github.com/felwood-img/tabby-felwood-bridge/blob/v0.2.0/FEATURES.md).
+На снимках используются вымышленные профили, файлы и данные прогресса. Подробнее о командах и возможностях см. в [FEATURES.md](https://github.com/felwood-img/tabby-felwood-bridge/blob/v0.3.0/FEATURES.md).
 
 ## Сборка из исходников
 
