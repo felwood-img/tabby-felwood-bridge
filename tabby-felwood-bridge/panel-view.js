@@ -49,11 +49,18 @@ exports.template = `
  <div class="file-area">
 
  <div *ngIf="p.opening || p.refreshing" class="loading" role="status"><span aria-hidden="true"></span>{{p.refreshing ? t('refreshingDirectory') : t('opening')}} {{p.opening || p.directory}}…</div>
- <div #fileList class="scroll" [attr.data-panel]="p.id" [attr.aria-busy]="!!p.opening || p.refreshing" tabindex="0" [attr.aria-label]="t('fileList')" (keydown)="listKey(p,$event)"><table>
+ <div #fileList class="scroll" (contextmenu)="showMenu(p,null,$event)" [attr.data-panel]="p.id" [attr.aria-busy]="!!p.opening || p.refreshing" tabindex="0" [attr.aria-label]="t('fileList')" (keydown)="listKey(p,$event)"><table>
   <thead><tr><th *ngFor="let c of columns"><button (click)="p.sort(c.key)">{{c.title}} {{p.key===c.key?(p.direction===1?'▴':'▾'):''}}</button></th></tr></thead>
-  <tbody><tr *ngIf="p.sftp || p.needsReconnect"><td colspan="5"><button title="{{t('upOneLevel')}}" [disabled]="navigationLocked || p.busy || p.directory==='/'" (click)="navigate(p,'..')">↰ ..</button></td></tr>
-  <tr data-file *ngFor="let f of p.files;trackBy: fileName" [class.on]="p.marked.has(f.name)" (mousedown)="$any($event.currentTarget).closest('.scroll').focus();pick(p,f,$event)" (mouseenter)="drag(p,f,$event)"
-      (dblclick)="openItem(p,f)" (contextmenu)="showMenu(p,f,$event)">
+  <tbody><tr *ngIf="p.sftp || p.needsReconnect" [class.drop-folder]="folderDrag?.panel===p && folderDrag?.over==='..'"
+    (dragover)="folderOver(p,'..',$event); true" (dragleave)="folderDrag && (folderDrag.over=undefined)" (drop)="dropFolder(p,'..',$event)"><td colspan="5"><button title="{{t('upOneLevel')}}" [disabled]="navigationLocked || p.busy || p.directory==='/'" (click)="navigate(p,'..')">↰ ..</button></td></tr>
+  <tr data-file *ngFor="let f of p.files;trackBy: fileName"
+      [draggable]="f.isDirectory && !f.isSymlink && !locked && !!p.sftp"
+      (dragstart)="startFolderDrag(p,f,$event)" (dragend)="folderDrag=undefined"
+      (dragover)="f.isDirectory && !f.isSymlink && folderOver(p,f.name,$event); true"
+      (dragleave)="folderDrag && (folderDrag.over=undefined)"
+      (drop)="f.isDirectory && !f.isSymlink && dropFolder(p,f.name,$event)"
+      [class.drop-folder]="folderDrag?.panel===p && folderDrag?.over===f.name" [class.on]="p.marked.has(f.name)" (mousedown)="$any($event.currentTarget).closest('.scroll').focus();pick(p,f,$event)" (mouseenter)="drag(p,f,$event)"
+      (dblclick)="openItem(p,f)" (contextmenu)="$event.stopPropagation();showMenu(p,f,$event)">
    <td [title]="f.name"><svg class="file-icon" viewBox="0 0 20 20" aria-hidden="true"><path *ngIf="f.isSymlink" stroke-width="2" d="M8 12l4-4 M7 9l-2 2a3 3 0 004 5l3-3 M8 7l3-3a3 3 0 015 4l-2 2"/><path *ngIf="!f.isSymlink && f.isDirectory" class="folder" d="M1 4h7l2 2h9v11H1z"/><path *ngIf="!f.isSymlink && !f.isDirectory" d="M4 2h8l4 4v12H4z M12 2v5h4"/></svg>{{f.name}}</td><td>{{f.modified | date:'dd.MM.yy HH:mm'}}</td>
    <td><button *ngIf="f.isDirectory;else fileSize" title="{{t('calculateFolderSize')}}" (mousedown)="$event.stopPropagation()"
      (dblclick)="$event.stopPropagation()" (click)="$event.stopPropagation();folderSize(p,f)">{{p.folderSizes.get(f.name) || '—'}}</button>
@@ -80,7 +87,11 @@ exports.template = `
 <ng-container *ngIf="tabMenu as m"><div class="tab-menu-backdrop" (click)="tabMenu=undefined" (contextmenu)="$event.preventDefault();tabMenu=undefined"></div>
  <div class="context tab-menu" [style.left.px]="m.x" [style.top.px]="m.y"><button (click)="cloneConnection(m.side,m.panel)">{{t('cloneConnection')}}</button><button (click)="tabMenu=undefined;activate(m.side,m.panel);reconnect(m.panel)">{{m.panel.sftp?t('reconnect'):t('connect')}}</button></div></ng-container>
 <div #contextMenu *ngIf="menu as m" class="context" [style.left.px]="m.x" [style.top.px]="m.y" (keydown.escape)="menu=null">
- <button *ngFor="let a of actions" [title]="disabledReason(m.panel,a.id)" [disabled]="unavailable(m.panel,a.id)" (click)="choose(m.panel,a.id)"><span>{{a.label}}</span><kbd>{{a.keys.join(' / ')}}</kbd></button>
+ <ng-container *ngIf="m.empty">
+  <button (click)="newFolder(m.panel,'file')">{{t('newFile')}}</button>
+  <button (click)="newFolder(m.panel)">{{t('newFolder')}}</button>
+ </ng-container>
+ <ng-container *ngIf="!m.empty"><button *ngFor="let a of actions" [title]="disabledReason(m.panel,a.id)" [disabled]="unavailable(m.panel,a.id)" (click)="choose(m.panel,a.id)"><span>{{a.label}}</span><kbd>{{a.keys.join(' / ')}}</kbd></button></ng-container>
 </div>
 <div class="shade" *ngIf="pending || rights"></div>
 <div class="dialog" role="dialog" *ngIf="pending as d">
@@ -133,6 +144,7 @@ exports.template = `
  </div>
 </ng-container>`;
 exports.styles = `
+.scroll tr.drop-folder {outline:1px solid var(--mint);outline-offset:-1px;background:#285345}
 .transfer-footer,.transfer-row{display:flex;align-items:center;gap:.6em}.transfers{height:6.8em;max-height:32%;overflow:auto;border-top:1px solid #80808066}.transfer-row{height:1.65em}.transfer-row span{width:40%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.transfer-row progress{flex:1}.ssh-login{position:absolute;inset:0;z-index:4;background:var(--theme-bg,#292c32)}.ssh-login:not([hidden]){display:flex;flex-direction:column;min-height:0}
 .terminal-frame{position:relative;flex:1;min-height:0;overflow:hidden}
 

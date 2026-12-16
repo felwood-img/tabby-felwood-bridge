@@ -677,7 +677,7 @@ let BridgeTab = class BridgeTab extends tabby_core_1.BaseTabComponent {
         if (this.copying || panel.busy) {
             return;
         }
-        const directory = requested ?? this.resolvePath(panel, panel.draft);
+        let directory = requested ?? this.resolvePath(panel, panel.draft);
         const access = panel.sftp;
         if (this.lostConnection(panel)) {
             await this.recoverDirectory(panel, directory, remember);
@@ -699,7 +699,24 @@ let BridgeTab = class BridgeTab extends tabby_core_1.BaseTabComponent {
                 panel.opening = directory;
                 this.view.detectChanges();
             }
-            const entries = cached ?? await access.readdir(directory);
+            let entries;
+            let filter = '';
+            try {
+                entries = cached ?? await access.readdir(directory);
+            }
+            catch (error) {
+                if (requested !== undefined || directory.endsWith('/') || this.lostConnection(panel, error)) {
+                    throw error;
+                }
+                const parent = (0, local_1.directoryPath)(directory, '..');
+                const name = directory.slice(directory.lastIndexOf('/') + 1);
+                entries = await access.readdir(parent);
+                if (!entries.some(entry => entry.name === name && !entry.isDirectory)) {
+                    throw error;
+                }
+                directory = parent;
+                filter = name;
+            }
             if (panel.generation !== generation) {
                 return;
             }
@@ -719,6 +736,9 @@ let BridgeTab = class BridgeTab extends tabby_core_1.BaseTabComponent {
             this.recoveryStateChangedHint.next();
             panel.edit(directory);
             panel.selected = '';
+            if (filter) {
+                panel.filter = filter;
+            }
             panel.files = entries;
             panel.status = '';
         }
@@ -1410,7 +1430,64 @@ let BridgeTab = class BridgeTab extends tabby_core_1.BaseTabComponent {
         }
         p.anchor = p.selected = f.name;
     }
+    startFolderDrag(p, file, event) {
+        if (!event.dataTransfer || !p.sftp || this.locked || p.busy || !file.isDirectory || file.isSymlink) {
+            event.preventDefault();
+            return;
+        }
+        this.folderDrag = { panel: p, access: p.sftp, directory: p.directory, name: file.name };
+        event.dataTransfer.effectAllowed = 'move';
+        event.dataTransfer.setData('application/x-felwood-folder', file.name);
+    }
+    folderOver(p, target, event) {
+        const drag = this.folderDrag;
+        if (!drag || drag.panel !== p || drag.access !== p.sftp || drag.directory !== p.directory ||
+            this.locked || p.busy || !target || target === drag.name || (target === '..' && p.directory === '/')) {
+            return false;
+        }
+        event.preventDefault();
+        drag.over = target;
+        return true;
+    }
+    async dropFolder(p, target, event) {
+        const drag = this.folderDrag;
+        if (!drag || !this.folderOver(p, target, event)) {
+            return;
+        }
+        this.folderDrag = undefined;
+        this.working = true;
+        try {
+            const from = (0, copy_1.child)(drag.directory, drag.name);
+            const directory = (0, local_1.directoryPath)(drag.directory, target);
+            const to = (0, copy_1.child)(directory, drag.name);
+            const entries = await drag.access.readdir(directory);
+            if (entries.some(entry => entry.name === drag.name)) {
+                throw new Error((0, language_1.t)('destinationAlreadyExists'));
+            }
+            if (p.sftp !== drag.access || p.directory !== drag.directory) {
+                throw new Error((0, language_1.t)('connectionClosed'));
+            }
+            if (drag.access === local_1.localFiles) {
+                await (0, local_1.renameLocal)(from, to);
+            }
+            else {
+                await drag.access.rename(from, to);
+            }
+            this.invalidateListings();
+            await this.refresh(p);
+        }
+        catch (error) {
+            p.errorStatus = p.status = error instanceof Error ? error.message : String(error);
+        }
+        finally {
+            this.working = false;
+            this.view.detectChanges();
+        }
+    }
     drag(p, f, event) {
+        if (this.folderDrag) {
+            return;
+        }
         if (event.buttons === 1 && p.anchor && !this.locked) {
             this.range(p, f.name);
         }
@@ -1427,12 +1504,15 @@ let BridgeTab = class BridgeTab extends tabby_core_1.BaseTabComponent {
         if (this.locked || p.busy) {
             return;
         }
-        if (!p.marked.has(f.name)) {
+        if (!f && (!p.sftp || event.target.closest('tr'))) {
+            return;
+        }
+        if (f && !p.marked.has(f.name)) {
             p.marked = new Set([f.name]);
             p.anchor = p.selected = f.name;
             p.cancelSize();
         }
-        this.menu = { panel: p, x: event.clientX, y: event.clientY };
+        this.menu = { panel: p, empty: !f, x: event.clientX, y: event.clientY };
         this.view.detectChanges();
         const element = this.contextMenus.first.nativeElement;
         this.menu.x = Math.max(0, Math.min(event.clientX, window.innerWidth - element.offsetWidth - 4));
@@ -1487,6 +1567,7 @@ let BridgeTab = class BridgeTab extends tabby_core_1.BaseTabComponent {
         if (!p.sftp || p.busy || this.locked) {
             return;
         }
+        this.menu = null;
         this.pending = { panel: p, kind, names: [], name: '', directory: p.directory, access: p.sftp };
     }
     async confirmAction() {

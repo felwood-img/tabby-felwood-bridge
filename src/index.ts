@@ -594,7 +594,7 @@ export class BridgeTab extends BaseTabComponent {
 
     async openDirectory (panel: Panel, requested?: string, remember = true): Promise<void> {
         if (this.copying || panel.busy) { return }
-        const directory = requested ?? this.resolvePath(panel, panel.draft)
+        let directory = requested ?? this.resolvePath(panel, panel.draft)
         const access = panel.sftp
         if (this.lostConnection(panel)) {
             await this.recoverDirectory(panel, directory, remember)
@@ -616,7 +616,19 @@ export class BridgeTab extends BaseTabComponent {
                 panel.opening = directory
                 this.view.detectChanges()
             }
-            const entries = cached ?? await access.readdir(directory)
+            let entries: SFTPFile[]
+            let filter = ''
+            try {
+                entries = cached ?? await access.readdir(directory)
+            } catch (error) {
+                if (requested !== undefined || directory.endsWith('/') || this.lostConnection(panel, error)) { throw error }
+                const parent = directoryPath(directory, '..')
+                const name = directory.slice(directory.lastIndexOf('/') + 1)
+                entries = await access.readdir(parent)
+                if (!entries.some(entry => entry.name === name && !entry.isDirectory)) { throw error }
+                directory = parent
+                filter = name
+            }
             if (panel.generation !== generation) { return }
             if (!cached) { panel.rememberListing(directory, entries) }
             if (remember && panel.directory !== directory) { panel.history.push(panel.directory) }
@@ -630,6 +642,7 @@ export class BridgeTab extends BaseTabComponent {
             this.recoveryStateChangedHint.next()
             panel.edit(directory)
             panel.selected = ''
+            if (filter) { panel.filter = filter }
             panel.files = entries
             panel.status = ''
         } catch (error) {
@@ -952,7 +965,7 @@ export class BridgeTab extends BaseTabComponent {
         { id: 'extract', label: t('extractArchive'), keys: ['⌃⌥U'] },
         { id: 'delete', label: t('delete'), keys: ['⌃⌥Backspace', 'F8'] },
     ]
-    menu: {panel: Panel, x: number, y: number} | null = null
+    menu: {panel: Panel, empty: boolean, x: number, y: number} | null = null
     pending: {panel: Panel, kind: string, names: string[], name: string, directory: string, access: FileAccess} | null = null
     private working = false
     rights: { draft: PermissionDraft, panel: Panel, directory: string, access: FileAccess } | null = null
@@ -1213,7 +1226,53 @@ export class BridgeTab extends BaseTabComponent {
         p.anchor = p.selected = f.name
     }
 
+    folderDrag?: { panel: Panel, access: FileAccess, directory: string, name: string, over?: string }
+
+    startFolderDrag (p: Panel, file: SFTPFile, event: DragEvent): void {
+        if (!event.dataTransfer || !p.sftp || this.locked || p.busy || !file.isDirectory || file.isSymlink) {
+            event.preventDefault()
+            return
+        }
+        this.folderDrag = { panel: p, access: p.sftp, directory: p.directory, name: file.name }
+        event.dataTransfer.effectAllowed = 'move'
+        event.dataTransfer.setData('application/x-felwood-folder', file.name)
+    }
+
+    folderOver (p: Panel, target: string, event: DragEvent): boolean {
+        const drag = this.folderDrag
+        if (!drag || drag.panel !== p || drag.access !== p.sftp || drag.directory !== p.directory ||
+            this.locked || p.busy || !target || target === drag.name || (target === '..' && p.directory === '/')) { return false }
+        event.preventDefault()
+        drag.over = target
+        return true
+    }
+
+    async dropFolder (p: Panel, target: string, event: DragEvent): Promise<void> {
+        const drag = this.folderDrag
+        if (!drag || !this.folderOver(p, target, event)) { return }
+        this.folderDrag = undefined
+        this.working = true
+        try {
+            const from = child(drag.directory, drag.name)
+            const directory = directoryPath(drag.directory, target)
+            const to = child(directory, drag.name)
+            const entries = await drag.access.readdir(directory)
+            if (entries.some(entry => entry.name === drag.name)) { throw new Error(t('destinationAlreadyExists')) }
+            if (p.sftp !== drag.access || p.directory !== drag.directory) { throw new Error(t('connectionClosed')) }
+            if (drag.access === localFiles) { await renameLocal(from, to) }
+            else { await drag.access.rename(from, to) }
+            this.invalidateListings()
+            await this.refresh(p)
+        } catch (error) {
+            p.errorStatus = p.status = error instanceof Error ? error.message : String(error)
+        } finally {
+            this.working = false
+            this.view.detectChanges()
+        }
+    }
+
     drag (p: Panel, f: SFTPFile, event: MouseEvent): void {
+        if (this.folderDrag) { return }
         if (event.buttons === 1 && p.anchor && !this.locked) { this.range(p, f.name) }
     }
 
@@ -1225,11 +1284,12 @@ export class BridgeTab extends BaseTabComponent {
         p.cancelSize()
     }
 
-    showMenu (p: Panel, f: SFTPFile, event: MouseEvent): void {
+    showMenu (p: Panel, f: SFTPFile | null, event: MouseEvent): void {
         event.preventDefault()
         if (this.locked || p.busy) { return }
-        if (!p.marked.has(f.name)) { p.marked = new Set([f.name]); p.anchor = p.selected = f.name; p.cancelSize() }
-        this.menu = { panel: p, x: event.clientX, y: event.clientY }
+        if (!f && (!p.sftp || (event.target as Element).closest('tr'))) { return }
+        if (f && !p.marked.has(f.name)) { p.marked = new Set([f.name]); p.anchor = p.selected = f.name; p.cancelSize() }
+        this.menu = { panel: p, empty: !f, x: event.clientX, y: event.clientY }
         this.view.detectChanges()
         const element = this.contextMenus.first.nativeElement
         this.menu.x = Math.max(0, Math.min(event.clientX, window.innerWidth - element.offsetWidth - 4))
@@ -1275,6 +1335,7 @@ export class BridgeTab extends BaseTabComponent {
 
     newFolder (p: Panel, kind: 'mkdir' | 'file' = 'mkdir'): void {
         if (!p.sftp || p.busy || this.locked) { return }
+        this.menu = null
         this.pending = { panel: p, kind, names: [], name: '', directory: p.directory, access: p.sftp }
     }
 
