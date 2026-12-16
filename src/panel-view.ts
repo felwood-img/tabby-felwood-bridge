@@ -16,7 +16,7 @@ export const template = `
   <button class="connection" [attr.aria-label]="t('chooseConnection')" [title]="connectionName(p)" [disabled]="locked" (click)="chooseConnection(p)">{{t('server')}} ▾</button>
   <span class="toolbar-divider"></span>
   <button title="{{t('homeRoot')}}" [disabled]="p.busy || navigationLocked" (click)="navigate(p,'/')">⌂</button>
-  <button title="{{t('refreshListing')}}" [attr.aria-label]="t('refreshListing')" [disabled]="!p.sftp || p.busy || p.refreshing || navigationLocked" (click)="refresh(p,true)">
+  <button title="{{t('refreshListing')}}" [attr.aria-label]="t('refreshListing')" [disabled]="(!p.sftp && !p.needsReconnect) || p.busy || p.refreshing || navigationLocked" (click)="refresh(p,true)">
    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 0 0-14-4L3 9m0-5v5h5m-4 5a8 8 0 0 0 14 4l3-3m0 5v-5h-5"/></svg>
   </button>
   <button title="{{t('newFile')}}" [attr.aria-label]="t('newFile')" [disabled]="!p.sftp || p.busy || locked" (click)="newFolder(p,'file')">+▤</button>
@@ -24,10 +24,10 @@ export const template = `
    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h7l2 2h9v12H3z M12 10v7m-3.5-3.5h7"/></svg>
   </button>
   <button class="back" title="{{t('back')}}" [disabled]="!p.history.length || p.busy || navigationLocked" (click)="back(p)">←</button>
- <div class="path" [class.segmented]="p.sftp && !p.busy">
+ <div class="path" [class.segmented]="(p.sftp || p.needsReconnect) && !p.busy">
   <input #pathInput [attr.aria-label]="t('folder')" [value]="p.draft" [disabled]="p.busy || navigationLocked" autocomplete="off"
     (input)="p.edit(pathInput.value)" (keydown)="pathKey(p,$event)" (blur)="p.edit(p.draft)">
-  <nav *ngIf="p.sftp && !p.busy" [attr.aria-label]="t('pathSegments')"><button *ngFor="let c of crumbs(p);trackBy: crumbPath;index as n"
+  <nav *ngIf="(p.sftp || p.needsReconnect) && !p.busy" [attr.aria-label]="t('pathSegments')"><button *ngFor="let c of crumbs(p);trackBy: crumbPath;index as n"
     [disabled]="navigationLocked" (click)="openCrumb(p,c.path)">{{n && c.path!==('/'+c.label)?'/':''}}{{c.label}}</button></nav>
   <label class="frequent-paths" [title]="t('frequentPaths')">▾
    <select #frequent [attr.aria-label]="t('frequentPaths')" [disabled]="!p.sftp || p.busy || navigationLocked"
@@ -48,7 +48,7 @@ export const template = `
  <div *ngIf="p.opening || p.refreshing" class="loading" role="status"><span aria-hidden="true"></span>{{p.refreshing ? t('refreshingDirectory') : t('opening')}} {{p.opening || p.directory}}…</div>
  <div #fileList class="scroll" [attr.data-panel]="p.id" [attr.aria-busy]="!!p.opening || p.refreshing" tabindex="0" [attr.aria-label]="t('fileList')" (keydown)="listKey(p,$event)"><table>
   <thead><tr><th *ngFor="let c of columns"><button (click)="p.sort(c.key)">{{c.title}} {{p.key===c.key?(p.direction===1?'▴':'▾'):''}}</button></th></tr></thead>
-  <tbody><tr *ngIf="p.sftp"><td colspan="5"><button title="{{t('upOneLevel')}}" [disabled]="navigationLocked || p.busy || p.directory==='/'" (click)="navigate(p,'..')">↰ ..</button></td></tr>
+  <tbody><tr *ngIf="p.sftp || p.needsReconnect"><td colspan="5"><button title="{{t('upOneLevel')}}" [disabled]="navigationLocked || p.busy || p.directory==='/'" (click)="navigate(p,'..')">↰ ..</button></td></tr>
   <tr data-file *ngFor="let f of p.files;trackBy: fileName" [class.on]="p.marked.has(f.name)" (mousedown)="$any($event.currentTarget).closest('.scroll').focus();pick(p,f,$event)" (mouseenter)="drag(p,f,$event)"
       (dblclick)="openItem(p,f)" (contextmenu)="showMenu(p,f,$event)">
    <td [title]="f.name"><svg class="file-icon" viewBox="0 0 20 20" aria-hidden="true"><path *ngIf="f.isSymlink" stroke-width="2" d="M8 12l4-4 M7 9l-2 2a3 3 0 004 5l3-3 M8 7l3-3a3 3 0 015 4l-2 2"/><path *ngIf="!f.isSymlink && f.isDirectory" class="folder" d="M1 4h7l2 2h9v11H1z"/><path *ngIf="!f.isSymlink && !f.isDirectory" d="M4 2h8l4 4v12H4z M12 2v5h4"/></svg>{{f.name}}</td><td>{{f.modified | date:'dd.MM.yy HH:mm'}}</td>

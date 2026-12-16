@@ -99,11 +99,13 @@ class Panel {
     sftp?: FileAccess
     generation = 0
     refreshRevision = 0
+    needsReconnect = false
     refreshing = false
     opening = ''
     busy = false
 
     reset (): void {
+        this.needsReconnect = false
         this.prefix = ''
         this.listings.clear()
         this.history = []
@@ -383,7 +385,8 @@ export class BridgeTab extends BaseTabComponent {
     async resumeConnection (panel: Panel): Promise<void> {
         await this.profilesReady
         if (this.connections.some(group => group.includes(panel))) {
-            await this.connect(panel, panel.directory, true)
+            if (panel.needsReconnect) { await this.openDirectory(panel, panel.directory) }
+            else { await this.connect(panel, panel.directory, true) }
         }
     }
 
@@ -571,10 +574,32 @@ export class BridgeTab extends BaseTabComponent {
         } catch { panel.frequentPaths = [] }
     }
 
+    private lostConnection (panel: Panel, error?: unknown): boolean {
+        return !!panel.profileId && (panel.needsReconnect || panel.tab?.sshSession?.open === false ||
+            /session closed|connection (?:is )?(?:closed|lost|reset)|channel (?:is )?closed|ECONNRESET|EPIPE/i.test(String(error ?? '')))
+    }
+
+    private async recoverDirectory (panel: Panel, directory: string, remember: boolean): Promise<void> {
+        const previous = panel.directory
+        const history = panel.history.slice()
+        panel.reset()
+        panel.history = history
+        const generation = panel.generation + 1
+        await this.connect(panel, directory)
+        if (panel.generation === generation && panel.sftp && remember && previous !== panel.directory) {
+            panel.history.push(previous)
+            this.recoveryStateChangedHint.next()
+        }
+    }
+
     async openDirectory (panel: Panel, requested?: string, remember = true): Promise<void> {
         if (this.copying || panel.busy) { return }
         const directory = requested ?? this.resolvePath(panel, panel.draft)
         const access = panel.sftp
+        if (this.lostConnection(panel)) {
+            await this.recoverDirectory(panel, directory, remember)
+            return
+        }
         if (!access) {
             await this.connect(panel, directory)
             return
@@ -608,7 +633,9 @@ export class BridgeTab extends BaseTabComponent {
             panel.files = entries
             panel.status = ''
         } catch (error) {
-            if (panel.generation === generation) { panel.status = t('couldNotOpenFolder') + String(error) }
+            if (panel.generation !== generation) { return }
+            if (this.lostConnection(panel, error)) { await this.recoverDirectory(panel, directory, remember) }
+            else { panel.status = t('couldNotOpenFolder') + String(error) }
         } finally {
             if (panel.generation === generation) {
                 panel.busy = false
@@ -748,7 +775,12 @@ export class BridgeTab extends BaseTabComponent {
             if (generation !== panel.generation) { return }
             panel.sftp = sftp
             sftp.closed$.subscribe(() => {
-                if (panel.sftp === sftp) { panel.reset() }
+                if (panel.sftp !== sftp) { return }
+                panel.sftp = undefined
+                panel.needsReconnect = true
+                panel.listings.clear()
+                panel.status = t('disconnected')
+                this.view.markForCheck()
             })
             const preferred = requested || '/'
             const candidates = initial ? [preferred, '/', '.'] : preferred === '/' ? ['/', '.'] : [preferred]
@@ -779,7 +811,9 @@ export class BridgeTab extends BaseTabComponent {
             tab.emitBlurred()
         } catch (error) {
             if (generation === panel.generation) {
+                const history = panel.history
                 panel.reset()
+                panel.history = history
                 panel.status = t('connectionError') + (error instanceof Error ? error.message : String(error))
             }
         } finally {
@@ -1091,8 +1125,9 @@ export class BridgeTab extends BaseTabComponent {
     }
 
     async openItem (p: Panel, f: SFTPFile): Promise<void> {
-        if (!p.sftp || (f.isDirectory ? this.navigationLocked : this.locked) || (!f.isSymlink && !copyable(f))) { return }
+        if ((!p.sftp && !(p.needsReconnect && f.isDirectory)) || (f.isDirectory ? this.navigationLocked : this.locked) || (!f.isSymlink && !copyable(f))) { return }
         if (!f.isSymlink && f.isDirectory) { await this.navigate(p, f.name); return }
+        if (!p.sftp) { return }
         try {
             const source = p.sftp
             let path = child(p.directory, f.name)
@@ -1308,6 +1343,7 @@ export class BridgeTab extends BaseTabComponent {
     async refresh (p: Panel, manual = false): Promise<void> {
         const access = p.sftp
         const directory = p.directory
+        if (manual && !p.busy && this.lostConnection(p)) { await this.openDirectory(p, directory); return }
         if (!access || (manual && p.refreshing)) { return }
         const revision = ++p.refreshRevision
         const showFeedback = manual || p.refreshing
@@ -1324,7 +1360,9 @@ export class BridgeTab extends BaseTabComponent {
             p.files = entries
             p.status = showFeedback ? this.completedStatus(t('listingUpdated')) : ''
         } catch (error) {
-            if (current()) { p.errorStatus = p.status = String(error) }
+            if (manual && revision === p.refreshRevision && directory === p.directory && !p.busy && this.lostConnection(p, error)) {
+                await this.recoverDirectory(p, directory, false)
+            } else if (current()) { p.errorStatus = p.status = String(error) }
         } finally {
             if (current() && showFeedback) {
                 p.refreshing = false
