@@ -92,6 +92,8 @@ class Panel {
         this.applyFilter(this.filter)
     }
     consoleOpen = false
+    consoleRevision = 0
+    consoleStarted = false
     consoleHeight = 180
     localTerminal?: ComponentRef<BaseTabComponent>
     terminal?: ComponentRef<SSHTabComponent>
@@ -115,6 +117,8 @@ class Panel {
         this.edit(this.directory)
         const terminal = this.terminal
         this.consoleOpen = false
+        this.consoleRevision++
+        this.consoleStarted = false
         this.localTerminal?.destroy()
         this.localTerminal = undefined
         this.terminal = undefined
@@ -272,8 +276,37 @@ export class BridgeTab extends BaseTabComponent {
             y: Math.max(0, Math.min(event.clientY, innerHeight - 86)) }
     }
 
+    private blurConsoles (except?: Panel): void {
+        for (const panel of this.connections.flat()) {
+            const terminal = panel.tab ?? panel.localTerminal?.instance
+            if (panel !== except && terminal?.hasFocus) { terminal.emitBlurred() }
+        }
+    }
+
+    consoleFocus (panel: Panel, focused: boolean): void {
+        const terminal = panel.tab ?? panel.localTerminal?.instance
+        if (!terminal) { return }
+        if (!focused || !this.hasFocus || !this.panels.includes(panel)) {
+            if (terminal.hasFocus) { terminal.emitBlurred() }
+            return
+        }
+        this.blurConsoles(panel)
+        if (!terminal.hasFocus) { terminal.emitFocused() }
+    }
+
+    private guardConsolePaste (panel: Panel, component: ComponentRef<BaseTabComponent>): void {
+        const terminal = component.instance as SSHTabComponent
+        const paste = terminal.paste.bind(terminal)
+        terminal.paste = async () => {
+            if (this.hasFocus && this.panels.includes(panel) && component.location.nativeElement.contains(document.activeElement)) {
+                await paste()
+            }
+        }
+    }
+
     async toggleConsole (panel: Panel): Promise<void> {
         if (!panel.sftp || panel.busy) { return }
+        const revision = ++panel.consoleRevision
         panel.consoleOpen = !panel.consoleOpen
         if (!panel.consoleOpen) {
             const terminal = panel.tab ?? panel.localTerminal?.instance
@@ -287,19 +320,49 @@ export class BridgeTab extends BaseTabComponent {
                 const params = await this.profilesService.newTabParametersForProfile({
                     id: 'local:default', type: 'local', name: this.connectionName(panel), options: { cwd: panel.directory },
                 })
-                if (!params || panel.generation !== generation || !panel.consoleOpen || panel.localTerminal) { return }
+                if (!params || revision !== panel.consoleRevision || panel.generation !== generation || !panel.consoleOpen || panel.localTerminal) { return }
                 const terminal = this.terminalHost(panel).createComponent(params.type)
                 this.fitTerminalHost(terminal.location.nativeElement)
                 panel.localTerminal = terminal
+                this.guardConsolePaste(panel, terminal)
                 Object.assign(terminal.instance, params.inputs)
                 terminal.changeDetectorRef.detectChanges()
             }
             this.view.detectChanges()
             const terminal = panel.tab ?? panel.localTerminal?.instance
-            terminal?.emitFocused()
+            this.consoleFocus(panel, true)
+            if (!terminal) { return }
+            const first = !panel.consoleStarted
+            panel.consoleStarted = true
+            if (first && !panel.profileId) { return }
+            const shell = terminal as SSHTabComponent
+            const current = () => panel.consoleOpen && panel.consoleRevision === revision && panel.generation === generation
+            const deadline = Date.now() + 5000
+            while (current() && !shell.session?.open && Date.now() < deadline) {
+                await new Promise(resolve => setTimeout(resolve, 100))
+            }
+            if (!current() || !shell.session?.open || shell.alternateScreenActive) { return }
+            if (!first && !this.atShellPrompt(shell)) { return }
+            const path = panel.directory
+            if (/[\x00-\x1f\x7f]/.test(path)) { return }
+            const destination = path.startsWith('/') ? quote(path) : '"$HOME"/' + quote(path)
+            shell.sendInput(' cd -- ' + destination + '\r')
         } catch (error) {
             if (generation === panel.generation) { panel.consoleOpen = false; panel.status = String(error) }
         }
+    }
+
+    private atShellPrompt (shell: SSHTabComponent): boolean {
+        // Не вводим команду поверх набранного текста или в открытой программе.
+        const frontend = shell.frontend as { xterm?: { buffer: { active: {
+            baseY: number, cursorY: number, cursorX: number,
+            getLine (index: number): { translateToString (trim: boolean, start?: number, end?: number): string } | undefined
+        } } } }
+        const buffer = frontend?.xterm?.buffer.active
+        if (!buffer) { return false }
+        const line = buffer.getLine(buffer.baseY + buffer.cursorY)
+        if (!line || line.translateToString(true, buffer.cursorX).trim()) { return false }
+        return /[$#%❯➜]\s*$/.test(line.translateToString(false, 0, buffer.cursorX))
     }
 
     private fitTerminalHost (element: HTMLElement): void {
@@ -476,6 +539,7 @@ export class BridgeTab extends BaseTabComponent {
         @Inject(SelectorService) private selector: SelectorService) {
         super(injector)
         this.setTitle('Felwood Bridge')
+        this.blurred$.subscribe(() => this.blurConsoles())
     }
 
     private profilesReady?: Promise<void>
@@ -766,6 +830,7 @@ export class BridgeTab extends BaseTabComponent {
             const terminal = host.createComponent(SSHTabComponent)
             this.fitTerminalHost(terminal.location.nativeElement)
             panel.terminal = terminal
+            this.guardConsolePaste(panel, terminal)
             const tab = terminal.instance
             tab.profile = this.profilesService.getConfigProxyForProfile<SSHProfile>({
                 ...profile, behaviorOnSessionEnd: 'keep',
@@ -821,7 +886,7 @@ export class BridgeTab extends BaseTabComponent {
             const limit = this.config.store.terminal.showRecentProfiles
             const ids = [panel.profileId, ...this.recentBridgeIds().filter(id => id !== panel.profileId)]
             localStorage.setItem('felwood-bridge.recentProfiles', JSON.stringify(ids.slice(0, limit)))
-            tab.emitBlurred()
+            if (!panel.consoleOpen) { tab.emitBlurred() }
         } catch (error) {
             if (generation === panel.generation) {
                 const history = panel.history

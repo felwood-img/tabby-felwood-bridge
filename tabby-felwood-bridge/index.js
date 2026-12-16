@@ -55,6 +55,8 @@ class Panel {
         this.filter = '';
         this.visible = [];
         this.consoleOpen = false;
+        this.consoleRevision = 0;
+        this.consoleStarted = false;
         this.consoleHeight = 180;
         this.generation = 0;
         this.refreshRevision = 0;
@@ -133,6 +135,8 @@ class Panel {
         this.edit(this.directory);
         const terminal = this.terminal;
         this.consoleOpen = false;
+        this.consoleRevision++;
+        this.consoleStarted = false;
         this.localTerminal?.destroy();
         this.localTerminal = undefined;
         this.terminal = undefined;
@@ -279,10 +283,44 @@ let BridgeTab = class BridgeTab extends tabby_core_1.BaseTabComponent {
         this.tabMenu = { side, panel, x: Math.max(0, Math.min(event.clientX, innerWidth - 200)),
             y: Math.max(0, Math.min(event.clientY, innerHeight - 86)) };
     }
+    blurConsoles(except) {
+        for (const panel of this.connections.flat()) {
+            const terminal = panel.tab ?? panel.localTerminal?.instance;
+            if (panel !== except && terminal?.hasFocus) {
+                terminal.emitBlurred();
+            }
+        }
+    }
+    consoleFocus(panel, focused) {
+        const terminal = panel.tab ?? panel.localTerminal?.instance;
+        if (!terminal) {
+            return;
+        }
+        if (!focused || !this.hasFocus || !this.panels.includes(panel)) {
+            if (terminal.hasFocus) {
+                terminal.emitBlurred();
+            }
+            return;
+        }
+        this.blurConsoles(panel);
+        if (!terminal.hasFocus) {
+            terminal.emitFocused();
+        }
+    }
+    guardConsolePaste(panel, component) {
+        const terminal = component.instance;
+        const paste = terminal.paste.bind(terminal);
+        terminal.paste = async () => {
+            if (this.hasFocus && this.panels.includes(panel) && component.location.nativeElement.contains(document.activeElement)) {
+                await paste();
+            }
+        };
+    }
     async toggleConsole(panel) {
         if (!panel.sftp || panel.busy) {
             return;
         }
+        const revision = ++panel.consoleRevision;
         panel.consoleOpen = !panel.consoleOpen;
         if (!panel.consoleOpen) {
             const terminal = panel.tab ?? panel.localTerminal?.instance;
@@ -296,18 +334,45 @@ let BridgeTab = class BridgeTab extends tabby_core_1.BaseTabComponent {
                 const params = await this.profilesService.newTabParametersForProfile({
                     id: 'local:default', type: 'local', name: this.connectionName(panel), options: { cwd: panel.directory },
                 });
-                if (!params || panel.generation !== generation || !panel.consoleOpen || panel.localTerminal) {
+                if (!params || revision !== panel.consoleRevision || panel.generation !== generation || !panel.consoleOpen || panel.localTerminal) {
                     return;
                 }
                 const terminal = this.terminalHost(panel).createComponent(params.type);
                 this.fitTerminalHost(terminal.location.nativeElement);
                 panel.localTerminal = terminal;
+                this.guardConsolePaste(panel, terminal);
                 Object.assign(terminal.instance, params.inputs);
                 terminal.changeDetectorRef.detectChanges();
             }
             this.view.detectChanges();
             const terminal = panel.tab ?? panel.localTerminal?.instance;
-            terminal?.emitFocused();
+            this.consoleFocus(panel, true);
+            if (!terminal) {
+                return;
+            }
+            const first = !panel.consoleStarted;
+            panel.consoleStarted = true;
+            if (first && !panel.profileId) {
+                return;
+            }
+            const shell = terminal;
+            const current = () => panel.consoleOpen && panel.consoleRevision === revision && panel.generation === generation;
+            const deadline = Date.now() + 5000;
+            while (current() && !shell.session?.open && Date.now() < deadline) {
+                await new Promise(resolve => setTimeout(resolve, 100));
+            }
+            if (!current() || !shell.session?.open || shell.alternateScreenActive) {
+                return;
+            }
+            if (!first && !this.atShellPrompt(shell)) {
+                return;
+            }
+            const path = panel.directory;
+            if (/[\x00-\x1f\x7f]/.test(path)) {
+                return;
+            }
+            const destination = path.startsWith('/') ? (0, remote_command_1.quote)(path) : '"$HOME"/' + (0, remote_command_1.quote)(path);
+            shell.sendInput(' cd -- ' + destination + '\r');
         }
         catch (error) {
             if (generation === panel.generation) {
@@ -315,6 +380,19 @@ let BridgeTab = class BridgeTab extends tabby_core_1.BaseTabComponent {
                 panel.status = String(error);
             }
         }
+    }
+    atShellPrompt(shell) {
+        // Не вводим команду поверх набранного текста или в открытой программе.
+        const frontend = shell.frontend;
+        const buffer = frontend?.xterm?.buffer.active;
+        if (!buffer) {
+            return false;
+        }
+        const line = buffer.getLine(buffer.baseY + buffer.cursorY);
+        if (!line || line.translateToString(true, buffer.cursorX).trim()) {
+            return false;
+        }
+        return /[$#%❯➜]\s*$/.test(line.translateToString(false, 0, buffer.cursorX));
     }
     fitTerminalHost(element) {
         // Angular создаёт компонент Tabby вне области стилей родительского шаблона.
@@ -551,6 +629,7 @@ let BridgeTab = class BridgeTab extends tabby_core_1.BaseTabComponent {
         this.working = false;
         this.rights = null;
         this.setTitle('Felwood Bridge');
+        this.blurred$.subscribe(() => this.blurConsoles());
     }
     async ngOnInit() {
         this.profilesReady = this.loadProfiles();
@@ -916,6 +995,7 @@ let BridgeTab = class BridgeTab extends tabby_core_1.BaseTabComponent {
             const terminal = host.createComponent(tabby_ssh_1.SSHTabComponent);
             this.fitTerminalHost(terminal.location.nativeElement);
             panel.terminal = terminal;
+            this.guardConsolePaste(panel, terminal);
             const tab = terminal.instance;
             tab.profile = this.profilesService.getConfigProxyForProfile({
                 ...profile, behaviorOnSessionEnd: 'keep',
@@ -986,7 +1066,9 @@ let BridgeTab = class BridgeTab extends tabby_core_1.BaseTabComponent {
             const limit = this.config.store.terminal.showRecentProfiles;
             const ids = [panel.profileId, ...this.recentBridgeIds().filter(id => id !== panel.profileId)];
             localStorage.setItem('felwood-bridge.recentProfiles', JSON.stringify(ids.slice(0, limit)));
-            tab.emitBlurred();
+            if (!panel.consoleOpen) {
+                tab.emitBlurred();
+            }
         }
         catch (error) {
             if (generation === panel.generation) {

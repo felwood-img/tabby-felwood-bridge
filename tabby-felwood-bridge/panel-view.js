@@ -72,7 +72,7 @@ exports.template = `
  <div class="ssh-login" [class.console-open]="p.consoleOpen && p.sftp" [style.height.px]="p.consoleOpen && p.sftp ? p.consoleHeight : null"
   [attr.data-panel]="p.id" [hidden]="!p.consoleOpen && (!p.terminal || !!p.sftp)">
   <div *ngIf="p.consoleOpen && p.sftp" class="console-grip" (pointerdown)="resizeConsole(p,$event)"></div>
-  <div class="terminal-frame" [attr.data-panel]="p.id"><ng-container #terminalHost></ng-container></div>
+  <div class="terminal-frame" (focusin)="consoleFocus(p,true)" (focusout)="consoleFocus(p,false)" [attr.data-panel]="p.id"><ng-container #terminalHost></ng-container></div>
  </div></div>
  <footer *ngIf="p.sftp"><span *ngIf="p.prefix">{{t('search')}}: {{p.prefix}} · </span>{{t('files')}} {{p.fileCount}} · {{t('folders')}} {{p.files.length-p.fileCount}}
   <span *ngIf="p.marked.size"> · {{t('selected')}} {{p.marked.size}}</span>
