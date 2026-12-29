@@ -14,6 +14,11 @@ function ownerName (uid) {
 }
 
 exports.renameLocal = (from, to) => fs.rename(from, to)
+// На macOS link() разыменовывает симлинк. Воссоздаём саму ссылку без перезаписи.
+exports.publishLocalLink = async (from, to) => {
+    await fs.symlink(await fs.readlink(from), to)
+    await fs.unlink(from)
+}
 exports.resolveLocalLink = async file => {
     const fullPath = await fs.realpath(file)
     const stat = await fs.lstat(fullPath)
@@ -24,6 +29,12 @@ exports.localDirectoryTarget = async file => (await fs.stat(file)).isDirectory()
 exports.homeDirectory = homedir
 exports.directoryPath = (base, input) => path.posix.normalize(input.startsWith('/') ? input : path.posix.join(base, input || '.'))
 exports.localFiles = {
+    readlink: file => fs.readlink(file),
+    async stat (file) {
+        const info = await fs.lstat(file)
+        return { fullPath: file, name: path.basename(file), mode: info.mode, modified: info.mtime,
+            size: info.size, isDirectory: info.isDirectory(), isSymlink: info.isSymbolicLink() }
+    },
     async readdir (directory) {
         const files = []
         for (const name of await fs.readdir(directory)) {

@@ -16,10 +16,19 @@
 | Select | Click for one item, Shift for a range, Ctrl or ⌘ for individual items. Drag across adjacent rows to select them. |
 | Calculate size | The footer counts files and folders. Click the dash in a folder’s Size cell to measure that folder. Σ calculates the selection or the whole directory tree in the background. Navigating away clears the result. |
 | Transfer | Copy files and folders between the visible panes. A single Auto, SFTP or streaming tar setting applies in both directions. |
+| Copy via tar | Right-click a folder. Click **Copy via tar** to extract directly, or use **Options ▸** to save an uncompressed `.tar` at the destination, with or without the extracted folder. Each selected folder gets its own archive. |
 | Transfers menu | The queue starts collapsed. Expand it to see the selected files with progress and status, or one row for a tar archive. The collapsed row shows total bytes, percentage when the size is known, and the local completion time after a successful copy or save. Cancellation works while collapsed. Completed files stay at the destination. Automatic upload of editor saves is enabled by default. Turn it off to confirm each upload. This preference persists across launches. |
-| Conflicts | Skip, keep both names, or replace a regular file. Replacing a folder merges it via SFTP, overwriting matching regular files and preserving other destination files. Apply to all remembers the decision for similar conflicts in this operation. |
+| Conflicts | Skip, keep both names, or replace a regular file. Compare both paths, dates and file sizes. You can replace only newer files or only files whose sizes differ. **Merge folders** replaces matching files and keeps unrelated files. Apply to all handles files, folder merges and saved tar archives separately. |
 | Copy path | Use the context menu or ⌥⌘C. Multiple paths appear one per line in display order. |
 | File actions | Right-click or use a two-finger secondary click. Copy and Move target the opposite pane. Download saves to ~/Downloads. Rename acts on a single item. Delete asks for confirmation and uses rm on the selected side. |
+
+Use **Pane options** next to the name filter or right-click a column header to hide columns. Drag the divider to the left of a column or focus it and press the arrow keys to resize. Each pane remembers its own layout. Long names keep the beginning and the ending visible.
+
+**Compare folders** checks the current level of the two listings. A + marks an item found on one side only. A ≠ marks a difference in type, file size or modification time. Content is not read. **Linked navigation** follows matching subfolders and stops when you switch tabs, leave the starting tree or encounter a missing folder. Both options start off. Use the star in the path bar for per-profile favorites and the arrows to go back and forward.
+
+Drag a file or folder icon into the other pane to copy the selection to its current folder. Hover over the × to see which connection it will close.
+
+Drag the top edge of the expanded queue to resize it. The summary shows the route, count, speed and estimated finish time when the total size is known. Hover over a row for full paths. You can pause a copy between blocks or retry unfinished items in the original tabs and folders. A partially copied directory may prompt for a merge on retry. Older operations appear as collapsed groups, up to ten per window.
 
 Clear history in Transfers removes finished entries. During a transfer, active and waiting items stay visible.
 
@@ -31,7 +40,7 @@ The arrow at the right of the path field lists the 12 most frequently visited fo
 
 Opening a remote log shows download progress in Transfers and supports cancellation. Appends during the download are left for the next copy.
 
-Right-click selected files and folders to create a tar.gz archive in the current pane. Extract tar, compressed tar, ZIP or gzip into a new folder. Both actions run on the selected host and require Python 3; links and special files are rejected.
+Right-click selected files and folders to create a tar.gz archive in the current pane. Select one or more tar, compressed tar, ZIP or gzip files to extract each into a separate new folder. The tar extractor supports relative symbolic links that stay inside the extracted folder. Both actions require Python 3 on the selected host.
 
 Right-click a connection tab to duplicate it in the same folder with an independent session. Drag a tab onto the opposite tab bar to move its existing connection.
 
@@ -48,6 +57,10 @@ In the file list, **F2** or **Shift+F6** renames, **F4** edits, **F5** copies, *
 The plugin uses the first preferred macOS language at startup. Russian selects Russian and unsupported languages fall back to English. To add a language, copy `src/locales/en.json` to a file named for the language code, translate its values, preserve keys and placeholders such as `{target}`, register the dictionary in `src/language.ts`, and run `npm run build`. Regional variants share a dictionary and missing strings fall back to English.
 
 When reopened from the toolbar, Felwood Bridge restores the last closed layout, including up to 100 back-navigation entries per tab. When Tabby restores tabs on restart, Felwood Bridge restores the tab order, selected tabs and last directories in both panes. Local directories open immediately. Select a remote tab to reconnect.
+
+On the same Mac volume, F6 uses a single rename when possible. For a transfer by copying, Felwood Bridge verifies files before removing each original. Cancel stops further removals and leaves completed copies in place.
+
+To resume a failed SSH download, retry in the same window and destination folder. Python 3 checks the partial file and reads the remaining bytes from one open file. If the prefix differs or Python 3 is unavailable, the download restarts. A failed final SHA-256 check leaves the previous destination file intact.
 
 ## Русский
 
@@ -66,10 +79,19 @@ When reopened from the toolbar, Felwood Bridge restores the last closed layout, 
 | Выделить | Щелчок — один объект, Shift — диапазон, Ctrl или ⌘ — отдельные объекты. Протягивание мышью выделяет смежные строки. |
 | Посчитать размер | Внизу — число файлов и папок. Нажмите тире в колонке размера для подсчёта конкретной папки. Σ считает размер выделения или всего дерева в фоне. При переходе в другой каталог результат сбрасывается. |
 | Передать | Копирование между панелями поддерживает файлы и каталоги. Общий переключатель под панелями задаёт режим в обе стороны: Авто, SFTP или поток tar через Mac. |
+| Копировать через tar | В контекстном меню папки нажмите **Копировать через tar** для распаковки на лету. Кнопка **Варианты ▸** позволяет сохранить у получателя только архив или папку вместе с архивом. Для каждой выбранной папки создаётся отдельный `.tar` без сжатия. |
 | Меню «Передачи» | Флажок автоматической загрузки изменений из редактора включён по умолчанию. Снимите его, чтобы подтверждать загрузку после сохранения. Выбор сохраняется между запусками. Нижняя панель показывает выбранные файлы с прогрессом и состоянием. Для tar отображается одна строка на весь архив. В свёрнутой строке виден общий переданный объём, а при известном размере — процент. После успешного сохранения или копирования появляется результат с местным временем до секунды. Отмена доступна и при свёрнутой панели. Меню можно свернуть. Уже скопированные объекты остаются на получателе. |
-| Совпадение имён | Можно пропустить объект, сохранить оба под разными именами или заменить обычный файл. Для двух папок «Заменить» объединяет содержимое через SFTP, заменяя одноимённые обычные файлы и сохраняя остальные файлы назначения. Флажок запоминает выбор для таких же конфликтов до конца операции. |
+| Совпадение имён | Можно пропустить объект, сохранить оба под разными именами или заменить обычный файл. В окне видны оба пути, даты, размеры и новое имя для сохранения обоих объектов. Для отдельных файлов доступны правила замены по дате и размеру. «Объединить папки» заменяет совпадающие файлы и сохраняет остальные файлы получателя. Флажок «Применять ко всем» запоминает решения отдельно для файлов, слияния папок и сохранения архивов tar. |
 | Копировать путь | Через контекстное меню или ⌥⌘C в списке файлов. При множественном выделении каждый путь помещается на отдельной строке в порядке отображения. |
 | Действия | Правый щелчок или вторичный щелчок двумя пальцами открывает меню. Копировать и переместить — в другую панель. Скачать — в ~/Downloads на Mac. Переименование — для одного объекта, удаление — с подтверждением. Выбранные объекты удаляются командой rm на соответствующей стороне, без пофайлового обхода через SFTP. |
+
+Откройте **«Вид панелей»** справа от фильтра или щёлкните правой кнопкой по заголовку таблицы, чтобы скрыть колонки. Ширину можно менять за левую границу колонки мышью или стрелками на клавиатуре. Панели запоминают настройки отдельно. В длинных именах видны начало и конец.
+
+**«Сравнить папки»** сопоставляет два открытых списка на текущем уровне. Знак + отмечает объект, который есть только с одной стороны. Знак ≠ указывает на разный тип, размер файла или время изменения. Содержимое не читается. **«Связать переходы»** открывает одноимённые подпапки и отключается при смене вкладки, выходе из начального каталога или отсутствии второй папки. Оба режима по умолчанию выключены. Звезда в пути добавляет папку в избранное профиля. Стрелки ведут назад и вперёд по истории.
+
+Перетащите значок файла или папки на другую панель, чтобы скопировать выделение в её текущий каталог. При наведении на крестик подсвечивается вкладка, которая закроется.
+
+Потяните верхнюю границу раскрытой очереди, чтобы изменить высоту. Сводка показывает направление, количество объектов, скорость и прогноз времени окончания при известном объёме. Полные пути видны при наведении на строку. Копирование можно приостановить между блоками. Повтор запускает незавершённые объекты в исходных вкладках и папках. Для частично скопированной папки возможен повторный запрос на объединение. В истории окна доступно до десяти предыдущих операций в свёрнутых группах.
 
 Кнопка «Очистить историю» в передачах убирает завершённые записи. Во время копирования текущий файл и очередь ожидания остаются видны.
 
@@ -81,7 +103,7 @@ When reopened from the toolbar, Felwood Bridge restores the last closed layout, 
 
 При открытии удалённого лога в редакторе строка «Передачи» показывает прогресс скачивания и позволяет его отменить. Строки, дописанные во время скачивания, попадут в следующую копию.
 
-Выберите файлы и папки и нажмите «Заархивировать» в контекстном меню. Архив tar.gz создаётся в текущем каталоге. «Распаковать» открывает tar, сжатый tar, ZIP или gzip в новой папке. Обе операции выполняются на выбранной стороне и требуют Python 3. Ссылки и специальные файлы не поддерживаются.
+Выберите файлы и папки и нажмите «Заархивировать» в контекстном меню. Архив tar.gz создаётся в текущем каталоге. Выберите один или несколько архивов tar, сжатый tar, ZIP или gzip и нажмите «Распаковать». Для каждого архива создаётся отдельная папка. При распаковке tar восстанавливаются относительные симлинки, которые остаются внутри папки. Для обеих операций нужен Python 3 на выбранной стороне.
 
 Правый щелчок по вкладке → «Клонировать подключение» открывает независимую сессию в том же каталоге. Перетащите вкладку на полосу вкладок противоположной панели, чтобы перенести действующее подключение.
 
@@ -103,4 +125,6 @@ Felwood Bridge использует первый предпочтительны�
 
 При копировании отдельных файлов можно открывать другие каталоги в панелях. Источник и назначение фиксируются при запуске. Общая строка показывает среднюю скорость, а завершённые строки — местную дату и время завершения с точностью до секунды.
 
-После ошибки чтения при скачивании отдельного файла по SSH на Mac повторите операцию в ту же папку в том же окне Felwood Bridge. Для докачки плагин использует Python 3 на сервере и сверяет SHA-256 полученной части. Если содержимое изменилось или Python 3 отсутствует, скачивание начинается заново.
+После ошибки чтения при скачивании отдельного файла по SSH на Mac повторите операцию в ту же папку в том же окне Felwood Bridge. Докачка через Python 3 сверяет SHA-256 полученной части и читает остаток из того же открытого файла, даже если исходный лог переименовали. При несовпадении начала файла или отсутствии Python 3 загрузка начинается заново. Если итоговая проверка SHA-256 не прошла, прежний файл назначения сохраняется.
+
+При перемещении на одном томе Mac F6 по возможности переименовывает объект за одну операцию. При переносе копированием плагин проверяет каждый файл перед удалением исходника. Отмена останавливает дальнейшее удаление и сохраняет готовые копии.

@@ -53,3 +53,22 @@ export async function inventory (access: FileAccess, directory: string, entries:
     }
     return result
 }
+
+// Сравнение только двух открытых каталогов, без сетевых запросов и обхода вложенных папок.
+export class DirectoryComparison {
+    private listing?: SFTPFile[]
+    private byName = new Map<string, SFTPFile>()
+
+    difference (file: SFTPFile, opposite: SFTPFile[]): 'missing' | 'different' | undefined {
+        if (opposite !== this.listing) {
+            this.listing = opposite
+            this.byName = new Map(opposite.map(other => [other.name, other]))
+        }
+        const match = this.byName.get(file.name)
+        if (!match) { return 'missing' }
+        if (file.isDirectory !== match.isDirectory || file.isSymlink !== match.isSymlink ||
+            (!file.isDirectory && (file.size !== match.size ||
+                Math.floor(+file.modified / 1000) !== Math.floor(+match.modified / 1000)))) { return 'different' }
+        return
+    }
+}

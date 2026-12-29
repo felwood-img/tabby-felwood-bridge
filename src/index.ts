@@ -1,3 +1,5 @@
+import { ColumnLayout, dragGrip, linkedDirectory } from './layout'
+import { Choice, Conflict, ConflictKind, TransferClock, alternativeName, estimate, evaluatePolicy, routeLabel } from './transfer-view'
 import { t, locale } from './language'
 import { resumeDownload, discardDownload } from './resume-download'
 import { quote, runChecked } from './remote-command'
@@ -6,15 +8,19 @@ import { PermissionDraft } from './permissions'
 import { digest, documentSize, publishDocument, watchDocument } from './edited-file'
 import { removeEntries } from './remove'
 import { template, styles } from './panel-view'
-import { Column, columns, orderFiles, formatSize, permissions, inventory } from './files'
+import { Column, DirectoryComparison, columns, orderFiles, formatSize, permissions, inventory } from './files'
 import { localDirectoryTarget, resolveLocalLink, directoryPath, homeDirectory, localFiles, renameLocal, editorDirectory, openEditor, pickEditorApplication } from './local'
 import { archiveStem, supportedArchive, runPaneArchive } from './pane-archive'
-import { transferArchive } from './archive'
+import { extractSavedArchive, mergeStagedArchive, transferArchive } from './archive'
+import { moveLocalExclusive, removeCopiedTree } from './move'
 import { CommonModule } from '@angular/common'
-import { ChangeDetectorRef, Component, ComponentRef, ElementRef, QueryList, ViewChildren, ViewContainerRef, Inject, Injectable, Injector, NgModule, NgZone } from '@angular/core'
+import { ChangeDetectorRef, Component, ComponentRef, ElementRef, QueryList, ViewChild, ViewChildren, ViewContainerRef, Inject, Injectable, Injector, NgModule, NgZone, Pipe } from '@angular/core'
 import { AppService, BaseTabComponent, SelectorOption, SelectorService, PartialProfile, PlatformService, ProfilesService, RecoveryToken, TabRecoveryProvider, ToolbarButtonProvider } from 'tabby-core'
 import { FileAccess, child, copyEntry, copyable, inspectTree, preferArchive } from './copy'
 import { SFTPFile, SFTPSession, SSHProfile, SSHTabComponent } from 'tabby-ssh'
+
+type TransferRow = { name: string, route: string, size: number, bytes: number, state: string, finished?: string }
+type TarOutput = 'folder' | 'archive' | 'both'
 
 class Panel {
     private static nextId = 0
@@ -25,6 +31,10 @@ class Panel {
     directory: string = homeDirectory()
     draft = this.directory
     frequentPaths: string[] = []
+    favorites: string[] = []
+    get favoritesKey (): string { return 'felwood-bridge.favorites.' + (this.profileId ? 'ssh.' + this.profileId : 'local') }
+    get pinned (): boolean { return this.favorites.includes(this.directory) }
+    get listing (): SFTPFile[] { return this.rows }
     suggestions: string[] = []
     activeSuggestion = -1
     revision = 0
@@ -41,6 +51,7 @@ class Panel {
     marked = new Set<string>()
     anchor = ''
     history: string[] = []
+    forward: string[] = []
     folderSizes = new Map<string,string>()
     weight = ''
     sizeVersion = 0
@@ -111,6 +122,7 @@ class Panel {
         this.prefix = ''
         this.listings.clear()
         this.history = []
+        this.forward = []
         this.refreshRevision++
         this.refreshing = false
         this.generation++
@@ -152,6 +164,15 @@ interface SavedPane {
 const bridgeRecoveryType = 'tabby-felwood-bridge'
 const lastClosedPanesKey = 'felwood-bridge.lastClosedPanes'
 
+@Pipe({ name: 'fileParts' })
+class FilePartsPipe {
+    transform (name: string): { start: string, end: string } {
+        // Не разрываем пару суррогатов между двумя частями имени.
+        const letters = Array.from(name)
+        return { start: letters.slice(0, -14).join(''), end: letters.slice(-14).join('') }
+    }
+}
+
 @Component({ template, styles: [styles] })
 export class BridgeTab extends BaseTabComponent {
     private snapshotPanes (): SavedPane[] {
@@ -167,6 +188,7 @@ export class BridgeTab extends BaseTabComponent {
         return { type: bridgeRecoveryType, panes: this.snapshotPanes() }
     }
 
+    @ViewChild('nameInput') private nameInput?: ElementRef<HTMLInputElement>
     @ViewChildren('fileList') private fileLists!: QueryList<ElementRef<HTMLElement>>
     @ViewChildren('terminalHost', { read: ViewContainerRef }) private terminalHosts!: QueryList<ViewContainerRef>
     mode: 'auto' | 'sftp' | 'tar' = 'auto'
@@ -259,6 +281,7 @@ export class BridgeTab extends BaseTabComponent {
         clone.directory = original.directory
         clone.edit(clone.directory)
         clone.history = original.history.slice()
+        clone.forward = original.forward.slice()
         clone.key = original.key
         clone.direction = original.direction
         clone.filter = original.filter
@@ -382,44 +405,23 @@ export class BridgeTab extends BaseTabComponent {
     }
 
     resizePanes (event: PointerEvent): void {
-        if (event.button !== 0 || !event.isPrimary) { return }
         const grip = event.currentTarget as HTMLElement
         const area = grip.parentElement!
-        const move = (next: PointerEvent) => {
-            if (next.pointerId !== event.pointerId) { return }
+        if (event.button === 0) { grip.focus({ preventScroll: true }) }
+        dragGrip(event, next => {
             const rect = area.getBoundingClientRect()
             if (rect.width) {
                 this.paneSplit = Math.max(15, Math.min(85, Math.round(100 * (next.clientX - rect.left) / rect.width)))
             }
-        }
-        const finish = () => {
-            grip.removeEventListener('pointermove', move)
-            grip.removeEventListener('lostpointercapture', finish)
-        }
-        event.preventDefault()
-        grip.focus({ preventScroll: true })
-        grip.setPointerCapture(event.pointerId)
-        grip.addEventListener('pointermove', move)
-        grip.addEventListener('lostpointercapture', finish)
+        })
     }
 
     resizeConsole (panel: Panel, event: PointerEvent): void {
-        if (event.button !== 0) { return }
-        const grip = event.currentTarget as HTMLElement
-        const area = grip.parentElement!.parentElement!
-        const start = grip.parentElement!.offsetHeight
-        const origin = event.clientY
-        grip.setPointerCapture(event.pointerId)
-        const move = (next: PointerEvent) => {
-            panel.consoleHeight = Math.max(60, Math.min(area.clientHeight * 0.8, start + origin - next.clientY))
-        }
-        const finish = () => {
-            grip.removeEventListener('pointermove', move)
-            grip.removeEventListener('lostpointercapture', finish)
-        }
-        grip.addEventListener('pointermove', move)
-        grip.addEventListener('lostpointercapture', finish)
-        event.preventDefault()
+        const frame = (event.currentTarget as HTMLElement).parentElement!
+        const start = frame.offsetHeight
+        dragGrip(event, next => {
+            panel.consoleHeight = Math.max(60, Math.min(frame.parentElement!.clientHeight * .8, start + event.clientY - next.clientY))
+        })
     }
 
     openCrumb (panel: Panel, path: string): void {
@@ -435,10 +437,14 @@ export class BridgeTab extends BaseTabComponent {
     activate (side: number, panel: Panel, connectOnSelect = false): void {
         if (this.locked) { return }
         this.activeSide = side
+        if (this.panels[side] !== panel) { this.linkedRoots = undefined }
         this.panels[side] = panel
         this.menu = null
+        this.columnMenu = undefined
         this.view.detectChanges()
         this.focusList(panel)
+        this.fileLists.find(list => list.nativeElement.dataset.panel === String(panel.id))?.nativeElement
+            .closest('section')?.querySelector('.connection-tab.current')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
         this.recoveryStateChangedHint.next()
         if (connectOnSelect && panel.profileId && !panel.sftp && !panel.busy) {
             void this.resumeConnection(panel)
@@ -457,6 +463,7 @@ export class BridgeTab extends BaseTabComponent {
         if (this.locked) { return }
         const group = this.connections[side]
         const index = group.indexOf(panel)
+        if (index < 0) { return }
         panel.reset()
         group.splice(index, 1)
         this.recoveryStateChangedHint.next()
@@ -595,6 +602,7 @@ export class BridgeTab extends BaseTabComponent {
     }
 
     async selectConnection (panel: Panel, id: string, oppositeDirectory = this.panels[1 - this.panels.indexOf(panel)]?.directory): Promise<void> {
+        this.linkedRoots = undefined
         panel.reset()
         panel.profileId = id
         this.updateFrequentPaths(panel)
@@ -615,6 +623,15 @@ export class BridgeTab extends BaseTabComponent {
         return directoryPath(panel.directory, input)
     }
 
+    pin (panel: Panel): void {
+        const next = panel.pinned ? panel.favorites.filter(item => item !== panel.directory) :
+            [panel.directory, ...panel.favorites]
+        try {
+            localStorage.setItem(panel.favoritesKey, JSON.stringify(next))
+            this.updateFrequentPaths(panel)
+        } catch (error) { panel.errorStatus = panel.status = String(error) }
+    }
+
     updateFrequentPaths (panel: Panel, visited?: string): void {
         const key = 'felwood-bridge.paths.' + (panel.profileId ? 'ssh.' + panel.profileId : 'local')
         try {
@@ -631,9 +648,14 @@ export class BridgeTab extends BaseTabComponent {
             }
             history.sort((a, b) => b.count - a.count || b.time - a.time)
             if (visited) { localStorage.setItem(key, JSON.stringify(history.slice(0, 100))) }
-            const paths = history.slice(0, 12).map(entry => entry.path)
+            const saved = JSON.parse(localStorage.getItem(panel.favoritesKey) || '[]')
+            const favorites = Array.isArray(saved) ? saved.filter(path => typeof path === 'string') : []
+            const paths = history.map(entry => entry.path).filter(path => !favorites.includes(path)).slice(0, 12)
             for (const other of this.connections.flat()) {
-                if (other.profileId === panel.profileId) { other.frequentPaths = paths }
+                if (other.profileId === panel.profileId) {
+                    other.frequentPaths = paths
+                    other.favorites = favorites
+                }
             }
         } catch { panel.frequentPaths = [] }
     }
@@ -646,18 +668,51 @@ export class BridgeTab extends BaseTabComponent {
     private async recoverDirectory (panel: Panel, directory: string, remember: boolean): Promise<void> {
         const previous = panel.directory
         const history = panel.history.slice()
+        const forward = panel.forward.slice()
         panel.reset()
         panel.history = history
+        panel.forward = forward
         const generation = panel.generation + 1
         await this.connect(panel, directory)
         if (panel.generation === generation && panel.sftp && remember && previous !== panel.directory) {
             panel.history.push(previous)
+            panel.forward = []
             this.recoveryStateChangedHint.next()
         }
     }
 
+    compare = false
+    readonly comparisons = [new DirectoryComparison(), new DirectoryComparison()]
+    linkedRoots?: string[]
+
+    get bothConnected (): boolean { return this.panels.every(p => p.sftp && !p.busy) }
+
+    toggleLink (): void {
+        this.linkedRoots = !this.linkedRoots && this.bothConnected ? this.panels.map(p => p.directory) : undefined
+    }
+
     async openDirectory (panel: Panel, requested?: string, remember = true): Promise<void> {
-        if (this.copying || panel.busy) { return }
+        const side = this.panels.indexOf(panel)
+        const roots = this.linkedRoots
+        const previous = panel.directory
+        const other = this.panels[1 - side]
+        const opposite = other?.directory
+        if (panel.busy) { return }
+        await this.readDirectory(panel, requested, remember)
+        if (!roots || this.linkedRoots !== roots || !other || panel.directory === previous) { return }
+        const path = linkedDirectory(panel.directory, roots[side], roots[1 - side])
+        if (path && other.sftp && !other.busy && other.directory === opposite) {
+            await this.readDirectory(other, path)
+            if (other.directory === path) { return }
+        }
+        if (this.linkedRoots === roots) {
+            this.linkedRoots = undefined
+            panel.status = t('linkStopped')
+        }
+    }
+
+    private async readDirectory (panel: Panel, requested?: string, remember = true): Promise<void> {
+        if ((this.copying && !this.batchBrowsing) || panel.busy) { return }
         let directory = requested ?? this.resolvePath(panel, panel.draft)
         const access = panel.sftp
         if (this.lostConnection(panel)) {
@@ -695,7 +750,10 @@ export class BridgeTab extends BaseTabComponent {
             }
             if (panel.generation !== generation) { return }
             if (!cached) { panel.rememberListing(directory, entries) }
-            if (remember && panel.directory !== directory) { panel.history.push(panel.directory) }
+            if (remember && panel.directory !== directory) {
+                panel.history.push(panel.directory)
+                panel.forward = []
+            }
             if (panel.directory !== directory) {
                 panel.filter = ''
                 this.updateFrequentPaths(panel, directory)
@@ -908,7 +966,58 @@ export class BridgeTab extends BaseTabComponent {
     transferError = ''
     menuOpen = false
     job?: AbortController
-    rows: { name: string, route: string, size: number, bytes: number, state: string, finished?: string }[] = []
+    rows: TransferRow[] = []
+    previousBatches: { title: string, rows: TransferRow[] }[] = []
+    batchTitle = ''
+    batchTotal = 0
+    batchFinished = 0
+    batchFolders = false
+    clock = new TransferClock()
+    canPause = false
+    retry?: () => Promise<void>
+    queueHeight = 178
+
+    resizeQueue (event: PointerEvent): void {
+        const grip = event.currentTarget as HTMLElement
+        const height = grip.parentElement!.offsetHeight
+        const maximum = grip.parentElement!.parentElement!.clientHeight * .55
+        dragGrip(event, next => {
+            this.queueHeight = Math.max(75, Math.min(maximum, height + event.clientY - next.clientY))
+        })
+    }
+
+    stepQueue (step: number, event: KeyboardEvent): void {
+        event.preventDefault()
+        const frame = (event.currentTarget as HTMLElement).parentElement!
+        this.queueHeight = Math.max(75, Math.min(frame.parentElement!.clientHeight * .55, frame.offsetHeight + step))
+    }
+
+    togglePause (): void {
+        if (!this.job || !this.canPause || this.job.signal.aborted) { return }
+        if (this.clock.paused) { this.clock.play() }
+        else { this.clock.pause() }
+    }
+
+    private waitForResume = async (): Promise<void> => {
+        await this.clock.wait()
+        this.checkTransfer()
+    }
+
+    get progressLabel (): string {
+        if (!this.job || !this.batchTitle || this.transferError) { return this.transferStatus }
+        if (this.conflict) { return t('nameConflict') + ' · ' + this.conflict.existing.name }
+        if (this.transferStatus === t('extracting') || !this.canPause) { return this.transferStatus }
+        const status = this.clock.paused ? t('paused') :
+            this.batchTotal ? t('processedCount', { completed: this.batchFinished, total: this.batchTotal }) : this.transferStatus
+        return this.batchTitle + ' · ' + status
+    }
+
+    private planFolder = (count: number, bytes: number): void => {
+        if (!this.batchFolders) { return }
+        this.batchTotal = count
+        this.expectedBytes = bytes
+    }
+
     waitingNames: string[] = []
     readonly parallelLimits = [1, 2, 3, 4, 5, 6, 7, 8]
     get parallelLimit (): number {
@@ -919,22 +1028,56 @@ export class BridgeTab extends BaseTabComponent {
         if (this.parallelLimits.includes(value)) { localStorage.setItem('felwood-bridge.parallelLimit', String(value)) }
     }
     get canClearTransferHistory (): boolean {
-        return this.job ? this.rows.some(row => row.state !== t('transferring'))
-            : !!(this.rows.length || this.waitingNames.length || this.transferStatus)
+        return !!this.previousBatches.length || (this.job ? this.rows.some(row => row.state !== t('transferring'))
+            : !!(this.rows.length || this.waitingNames.length || this.transferStatus))
     }
 
     clearTransferHistory (): void {
+        this.previousBatches = []
         if (this.job) {
             this.rows = this.rows.filter(row => row.state === t('transferring'))
             return
         }
         this.rows = []
         this.waitingNames = []
-        this.transferStatus = ''
+        this.transferError = this.transferStatus = this.batchTitle = ''
+        this.retry = undefined
     }
 
     private adjustSize = (delta: number): void => {
         if (this.expectedBytes !== undefined) { this.expectedBytes += delta }
+    }
+
+    private folderProgress (source: Panel, target?: Panel) {
+        const prefix = this.connectionName(source) + ':'
+        const destination = target ? this.connectionName(target) + ':' : ''
+        return {
+            parallelLimit: this.parallelLimit,
+            planned: this.planFolder, wait: this.waitForResume,
+            trackFile: (file: SFTPFile, from: string, to: string) => {
+                const row: TransferRow = {
+                    name: file.name, size: file.size, bytes: 0, state: t('transferring'),
+                    route: prefix + from + ' → ' + destination + to,
+                }
+                this.rows.unshift(row)
+                this.view.detectChanges()
+                return {
+                    progress: (delta: number) => {
+                        row.bytes += delta
+                        this.recordTotal(delta)
+                    },
+                    resized: (size: number) => { row.size = size },
+                    finish: (success: boolean) => {
+                        row.state = success ? t('done') : this.job?.signal.aborted ? t('canceled') : t('error')
+                        if (success) {
+                            row.finished = this.finishTime()
+                            if (this.batchFolders) { this.batchFinished++ }
+                        }
+                        this.view.detectChanges()
+                    },
+                }
+            },
+        }
     }
 
     private beginRow (name: string, size: number, route: string): void {
@@ -950,8 +1093,41 @@ export class BridgeTab extends BaseTabComponent {
         }
     }
     private lastPaint = 0
-    conflict?: { path: string, canReplace: boolean, directory: boolean, all: boolean, resolve: (choice: string) => void }
-    private choices = new Map<boolean, string>()
+    conflict?: Conflict
+    @ViewChild('conflictDialog') private conflictDialog?: ElementRef<HTMLElement>
+    private choices = new Map<ConflictKind, Choice>()
+
+    conflictKey (event: KeyboardEvent): void {
+        event.stopPropagation()
+        if (event.key === 'Escape') { event.preventDefault(); this.chooseConflict('cancel'); return }
+        if (event.key !== 'Tab') { return }
+        const nodes = (event.currentTarget as HTMLElement).querySelectorAll<HTMLElement>('input,select,button')
+        const first = nodes[0], last = nodes[nodes.length - 1]
+        if (event.target === (event.shiftKey ? first : last)) {
+            event.preventDefault()
+            const next = event.shiftKey ? last : first
+            next.focus()
+        }
+    }
+
+    private async askConflict (prompt: Omit<Conflict, 'resolve' | 'policy' | 'all'>, panel: Panel): Promise<Choice> {
+        const previous = this.choices.get(prompt.kind)
+        if (previous) { return previous }
+        this.menu = null
+        this.columnMenu = this.tabMenu = undefined
+        const idle = !this.rows.some(row => row.state === t('transferring')) && !this.clock.paused
+        if (idle) { this.clock.pause() }
+        const choice = await new Promise<Choice>(resolve => {
+            this.conflict = { ...prompt, all: false, policy: 'replace', resolve }
+            this.view.detectChanges()
+            this.conflictDialog?.nativeElement.querySelector<HTMLButtonElement>('.skip')?.focus({ preventScroll: true })
+        })
+        this.conflict = undefined
+        if (idle) { this.clock.play() }
+        this.view.detectChanges()
+        this.focusList(panel)
+        return choice
+    }
 
     transferredBytes = 0
     expectedBytes?: number
@@ -960,16 +1136,24 @@ export class BridgeTab extends BaseTabComponent {
     get navigationLocked (): boolean { return this.locked && (!this.batchBrowsing || !!this.conflict) }
     private readonly downloads = new Map<string, string>()
     private restoredBytes = 0
-    private startedAt = 0
-    get averageSpeed (): string {
-        const seconds = (performance.now() - this.startedAt) / 1000
-        return t('speedPerSecond', { size: formatSize(seconds > 0 ? (this.transferredBytes - this.restoredBytes) / seconds : 0) })
+    private get rate (): number {
+        const seconds = this.clock.seconds
+        return seconds > 0 ? (this.transferredBytes - this.restoredBytes) / seconds : 0
     }
 
-    private finishTime (): string {
-        return new Date().toLocaleString(locale, { year: 'numeric', month: '2-digit', day: '2-digit',
-            hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })
+    get averageSpeed (): string {
+        return t('speedPerSecond', { size: formatSize(this.rate) })
     }
+
+    get timeLeft (): string {
+        if (this.conflict || this.clock.paused || this.clock.seconds < .5 || this.transferredBytes <= this.restoredBytes) { return '' }
+        return estimate(this.transferredBytes, this.expectedBytes, this.rate)
+    }
+
+    private readonly timestamp = new Intl.DateTimeFormat(locale, { year: 'numeric', month: '2-digit', day: '2-digit',
+        hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })
+
+    private finishTime (): string { return this.timestamp.format(Date.now()) }
 
     private completedStatus (message: string): string {
         return message + ' · ' + this.finishTime()
@@ -980,7 +1164,17 @@ export class BridgeTab extends BaseTabComponent {
         this.transferError = ''
         this.transferStatus = message
         this.restoredBytes = 0
-        this.startedAt = performance.now()
+        if (this.rows.length) {
+            this.previousBatches.unshift({ title: this.batchTitle || this.rows[0].name, rows: this.rows })
+            this.previousBatches.length = Math.min(10, this.previousBatches.length)
+        }
+        this.clock = new TransferClock()
+        this.canPause = this.batchFolders = false
+        this.batchTitle = ''
+        this.batchTotal = this.batchFinished = 0
+        this.retry = undefined
+        const clock = this.clock
+        this.job.signal.addEventListener('abort', () => clock.play(), { once: true })
         this.transferredBytes = 0
         this.expectedBytes = expectedBytes
         this.choices.clear()
@@ -1003,12 +1197,13 @@ export class BridgeTab extends BaseTabComponent {
     }
     cancelTransfer (): void {
         this.job?.abort()
+        this.clock.play()
         this.conflict?.resolve('cancel')
     }
-    chooseConflict (choice: string): void {
+    chooseConflict (choice: Choice): void {
         const prompt = this.conflict
         if (!prompt) { return }
-        if (prompt.all && choice !== 'cancel') { this.choices.set(prompt.canReplace, choice) }
+        if (prompt.all && choice !== 'cancel') { this.choices.set(prompt.kind, choice) }
         prompt.resolve(choice)
     }
 
@@ -1018,10 +1213,54 @@ export class BridgeTab extends BaseTabComponent {
     }
 
     readonly columns = columns
+    readonly layouts = [0, 1].map(side => new ColumnLayout('felwood-bridge.columns.' + side))
+    columnMenu?: Panel
+    columnX = 0
+    columnY = 0
+    @ViewChild('columnPopup') private columnPopup?: ElementRef<HTMLElement>
+
+    toggleColumns (panel: Panel): void {
+        if (this.columnMenu === panel) { this.closeColumns(panel); return }
+        this.menu = null
+        this.tabMenu = undefined
+        this.activeSide = this.panels.indexOf(panel)
+        this.columnMenu = panel
+        this.view.detectChanges()
+        const menu = this.columnPopup!.nativeElement
+        const button = this.fileLists.find(list => list.nativeElement.dataset.panel === String(panel.id))!
+            .nativeElement.closest('.session')!.querySelector('.column-button')!
+        const rect = button.getBoundingClientRect()
+        this.columnX = Math.max(4, rect.right - menu.offsetWidth)
+        this.columnY = Math.max(4, Math.min(rect.bottom, window.innerHeight - menu.offsetHeight - 4))
+        menu.querySelector<HTMLInputElement>('input:enabled')?.focus({ preventScroll: true })
+    }
+
+    toggleColumn (key: Column): void {
+        const layout = this.layouts[this.activeSide]
+        layout.toggle(key)
+        if (layout.hidden.has(key)) {
+            for (const tab of this.connections[this.activeSide]) {
+                if (tab.key === key) { tab.sort('name') }
+            }
+        }
+    }
+
+    leaveColumns (event: FocusEvent): void {
+        if (event.relatedTarget && !(event.currentTarget as HTMLElement).contains(event.relatedTarget as Node)) {
+            this.columnMenu = undefined
+        }
+    }
+
+    closeColumns (panel: Panel): void {
+        this.columnMenu = undefined
+        this.focusList(panel)
+    }
+
     readonly formatSize = formatSize
     readonly permissions = permissions
     readonly actions = [
         { id: 'copy', label: t('copy'), keys: ['⌃⌥C', 'F5'] },
+        { id: 'copyTar', label: t('copyTar'), keys: [] },
         { id: 'move', label: t('move'), keys: ['⌃⌥M', 'F6'] },
         { id: 'path', label: t('copyPath'), keys: ['⌥⌘C'] },
         { id: 'download', label: t('downloadToMac'), keys: ['⌃⌥D', '⇧F5'] },
@@ -1030,7 +1269,7 @@ export class BridgeTab extends BaseTabComponent {
         { id: 'extract', label: t('extractArchive'), keys: ['⌃⌥U'] },
         { id: 'delete', label: t('delete'), keys: ['⌃⌥Backspace', 'F8'] },
     ]
-    menu: {panel: Panel, empty: boolean, x: number, y: number} | null = null
+    menu: {panel: Panel, empty: boolean, x: number, y: number, tarOptions?: boolean} | null = null
     pending: {panel: Panel, kind: string, names: string[], name: string, directory: string, access: FileAccess} | null = null
     private working = false
     rights: { draft: PermissionDraft, panel: Panel, directory: string, access: FileAccess } | null = null
@@ -1096,7 +1335,7 @@ export class BridgeTab extends BaseTabComponent {
 
     listKey (p: Panel, e: KeyboardEvent): void {
         if (this.shortcutIndex(e) >= 0 || this.navigationLocked || p.busy || e.isComposing) { return }
-        if (this.locked && (e.ctrlKey || e.altKey || e.metaKey || /^F\d+$/.test(e.key))) { return }
+        if (this.locked && e.key !== 'F5' && !(e.ctrlKey && e.altKey && e.code === 'KeyC') && (e.ctrlKey || e.altKey || e.metaKey || /^F\d+$/.test(e.key))) { return }
         const key = /^Key[A-Z]$/.test(e.code) ? e.code.slice(3) : e.key
         const shortcut = (e.ctrlKey ? '⌃' : '') + (e.shiftKey ? '⇧' : '') +
             (e.altKey ? '⌥' : '') + (e.metaKey ? '⌘' : '') + key
@@ -1164,15 +1403,22 @@ export class BridgeTab extends BaseTabComponent {
         }
     }
 
-    async back (p: Panel): Promise<void> {
-        const path = p.history[p.history.length - 1]
-        if (path === undefined || this.navigationLocked) { return }
+    async back (p: Panel, forward = false): Promise<void> {
+        const stack = forward ? p.forward : p.history
+        const path = stack[stack.length - 1]
+        if (path === undefined || p.busy || this.navigationLocked) { return }
+        const previous = p.directory
         await this.openDirectory(p, path, false)
-        if (p.directory === path) { p.history.pop() }
+        if (p.directory === path) {
+            if (forward) { p.forward.pop(); p.history.push(previous) }
+            else { p.history.pop(); p.forward.push(previous) }
+            this.recoveryStateChangedHint.next()
+        }
     }
 
     private async downloadForEditor (p: Panel, source: FileAccess, directory: string, file: SFTPFile): Promise<string> {
         this.startTransfer(t('downloadingForEditor', { name: file.name }), file.size)
+        this.canPause = true
         this.beginRow(file.name, file.size, this.connectionName(p) + ':' + child(directory, file.name) + ' → ' + t('myComputer'))
         const row = this.rows[0]
         try {
@@ -1185,7 +1431,7 @@ export class BridgeTab extends BaseTabComponent {
             }
             check()
             await copyEntry(source, directory, file, localFiles, local, file.name, check, undefined, {
-                snapshot: true, adjustSize: this.adjustSize, progress: this.recordBytes,
+                snapshot: true, adjustSize: this.adjustSize, progress: this.recordBytes, wait: this.waitForResume,
                 begin: (_, size) => { row.size = size },
                 resized: size => { row.size = size },
             })
@@ -1285,29 +1531,51 @@ export class BridgeTab extends BaseTabComponent {
     pick (p: Panel, f: SFTPFile, event: MouseEvent): void {
         if (this.navigationLocked || event.button !== 0) { return }
         p.cancelSize()
+        if (!event.shiftKey && !event.ctrlKey && !event.metaKey && p.marked.has(f.name) &&
+            (event.target as Element)?.closest?.('.drag-item')) { return }
         if (event.shiftKey && p.anchor) { this.range(p, f.name); return }
         if (!event.ctrlKey && !event.metaKey) { p.marked.clear() }
         if (p.marked.has(f.name)) { p.marked.delete(f.name) } else { p.marked.add(f.name) }
         p.anchor = p.selected = f.name
     }
 
-    folderDrag?: { panel: Panel, access: FileAccess, directory: string, name: string, over?: string }
+    folderDrag?: { panel: Panel, access: FileAccess, directory: string, name: string, over?: string, copyTo?: Panel, directoryItem: boolean }
 
     startFolderDrag (p: Panel, file: SFTPFile, event: DragEvent): void {
-        if (!event.dataTransfer || !p.sftp || this.locked || p.busy || !file.isDirectory || file.isSymlink) {
+        if (!event.dataTransfer || !p.sftp || this.locked || p.busy || !copyable(file)) {
             event.preventDefault()
             return
         }
-        this.folderDrag = { panel: p, access: p.sftp, directory: p.directory, name: file.name }
-        event.dataTransfer.effectAllowed = 'move'
-        event.dataTransfer.setData('application/x-felwood-folder', file.name)
+        this.folderDrag = { panel: p, access: p.sftp, directory: p.directory, name: file.name, directoryItem: file.isDirectory }
+        event.dataTransfer.effectAllowed = 'copyMove'
+        event.dataTransfer.setData('application/x-felwood-item', file.name)
+    }
+
+    copyOver (p: Panel, event: DragEvent): boolean {
+        const drag = this.folderDrag
+        if (!drag || drag.panel === p || drag.access !== drag.panel.sftp || drag.directory !== drag.panel.directory ||
+            !p.sftp || p.busy || this.locked || !this.panels.includes(p) || !this.panels.includes(drag.panel)) { return false }
+        event.preventDefault()
+        if (event.dataTransfer) { event.dataTransfer.dropEffect = 'copy' }
+        drag.copyTo = p
+        drag.over = undefined
+        return true
+    }
+
+    async dropCopy (p: Panel, event: DragEvent): Promise<void> {
+        const drag = this.folderDrag
+        if (!drag || !this.copyOver(p, event)) { return }
+        this.folderDrag = undefined
+        if (!drag.panel.marked.has(drag.name)) { return }
+        await this.action(drag.panel, 'copy')
     }
 
     folderOver (p: Panel, target: string, event: DragEvent): boolean {
         const drag = this.folderDrag
-        if (!drag || drag.panel !== p || drag.access !== p.sftp || drag.directory !== p.directory ||
+        if (!drag || !drag.directoryItem || drag.panel !== p || drag.access !== p.sftp || drag.directory !== p.directory ||
             this.locked || p.busy || !target || target === drag.name || (target === '..' && p.directory === '/')) { return false }
         event.preventDefault()
+        if (event.dataTransfer) { event.dataTransfer.dropEffect = 'move' }
         drag.over = target
         return true
     }
@@ -1351,7 +1619,7 @@ export class BridgeTab extends BaseTabComponent {
 
     showMenu (p: Panel, f: SFTPFile | null, event: MouseEvent): void {
         event.preventDefault()
-        if (this.locked || p.busy) { return }
+        if (this.navigationLocked || p.busy || (!f && this.locked)) { return }
         if (!f && (!p.sftp || (event.target as Element).closest('tr'))) { return }
         if (f && !p.marked.has(f.name)) { p.marked = new Set([f.name]); p.anchor = p.selected = f.name; p.cancelSize() }
         this.menu = { panel: p, empty: !f, x: event.clientX, y: event.clientY }
@@ -1364,9 +1632,15 @@ export class BridgeTab extends BaseTabComponent {
     }
 
     disabledReason (p: Panel, kind: string): string {
-        if (this.locked || p.busy) { return t('operationBusy') }
+        if (kind === 'copyTar') {
+            if (!p.files.some(file => p.marked.has(file.name) && file.isDirectory && !file.isSymlink)) { return t('chooseAFolder') }
+            kind = 'copy'
+        }
+        if (p.busy || (this.locked && (this.navigationLocked || kind !== 'copy' || this.job?.signal.aborted))) { return t('operationBusy') }
         if (!p.sftp) { return t('connectSource') }
         if (!p.marked.size || (kind === 'rename' && p.marked.size !== 1)) { return t('selectItems') }
+        if (kind === 'extract' && p.files.some(f => p.marked.has(f.name) &&
+            (f.isDirectory || !copyable(f) || !supportedArchive(f.name)))) { return t('selectArchive') }
         if (['copy', 'move'].includes(kind) && !this.panels[1-this.panels.indexOf(p)]?.sftp) {
             return t('connectDestination')
         }
@@ -1377,7 +1651,14 @@ export class BridgeTab extends BaseTabComponent {
         return !!this.disabledReason(p, kind)
     }
 
-    choose (p: Panel, kind: string): void {
+    showTarOptions (open: boolean): void {
+        if (!this.menu) { return }
+        this.menu.tarOptions = open
+        this.view.detectChanges()
+        this.contextMenus.first.nativeElement.querySelector<HTMLButtonElement>(open ? '.tar-folder' : '.tar-options')?.focus()
+    }
+
+    choose (p: Panel, kind: string, tarOutput: TarOutput = 'folder'): void {
         this.menu = null
         if (this.unavailable(p, kind) || !p.sftp) { return }
         if (kind === 'path') {
@@ -1395,13 +1676,15 @@ export class BridgeTab extends BaseTabComponent {
             this.pending = { panel: p, kind, names, name, directory: p.directory, access: p.sftp }
         } else if (kind === 'rename' || kind === 'delete') {
             this.pending = { panel: p, kind, names: [...p.marked], name: [...p.marked][0], directory: p.directory, access: p.sftp }
-        } else { void this.action(p, kind) }
+        } else { void this.action(p, kind, tarOutput) }
     }
 
     newFolder (p: Panel, kind: 'mkdir' | 'file' = 'mkdir'): void {
         if (!p.sftp || p.busy || this.locked) { return }
         this.menu = null
         this.pending = { panel: p, kind, names: [], name: '', directory: p.directory, access: p.sftp }
+        this.view.detectChanges()
+        this.nameInput?.nativeElement.focus()
     }
 
     async confirmAction (): Promise<void> {
@@ -1419,7 +1702,8 @@ export class BridgeTab extends BaseTabComponent {
                 this.transferStatus = t(d.kind === 'archive' ? 'archiving' : 'extracting')
                 this.view.detectChanges()
                 await runPaneArchive(client, d.directory, d.kind, output, d.names)
-                this.transferStatus = this.completedStatus(t('done') + ' · ' + output)
+                this.transferStatus = this.completedStatus(d.kind === 'extract' && d.names.length > 1
+                    ? t('extractedCount', { count: d.names.length }) : t('done') + ' · ' + output)
             } else if (d.kind === 'file') {
                 const target = child(d.directory, d.name)
                 if ((await d.access.readdir(d.directory)).some(e => e.name === d.name)) { throw new Error(t('nameAlreadyInUse')) }
@@ -1456,9 +1740,11 @@ export class BridgeTab extends BaseTabComponent {
         finally { this.invalidateListings(); await this.refresh(p); this.working = false; this.job = undefined }
     }
 
-    private async removeSnapshot (access: FileAccess, snapshot: Awaited<ReturnType<typeof inventory>>): Promise<void> {
-        for (const {path,file} of snapshot.reverse()) {
-            if (file.isDirectory && !file.isSymlink) { await access.rmdir(path) } else { await access.unlink(path) }
+    private invalidateDestination (access: FileAccess, directory: string): void {
+        const profile = this.panels.find(panel => panel.sftp === access)?.profileId
+        for (const panel of this.connections.flat()) {
+            if (panel.sftp !== access && (!profile || profile !== panel.profileId)) { continue }
+            panel.listings.delete(directory)
         }
     }
 
@@ -1528,7 +1814,9 @@ export class BridgeTab extends BaseTabComponent {
         } catch (error) { if (version === p.sizeVersion) { p.weight = ''; p.errorStatus = p.status = String(error) } }
     }
 
-    async action (p: Panel, kind: string): Promise<void> {
+    readonly queuedCopies: { label: string, run: () => Promise<void> }[] = []
+
+    async action (p: Panel, kind: string, tarOutput: TarOutput = 'folder'): Promise<void> {
         if (this.unavailable(p, kind) || !p.sftp) { return }
         const access = p.sftp
         const directory = p.directory
@@ -1538,9 +1826,47 @@ export class BridgeTab extends BaseTabComponent {
         const other = this.panels[1 - index]
         const target = kind === 'download' ? localFiles : other.sftp
         const destination = kind === 'download' ? directoryPath(homeDirectory(), 'Downloads') : other.directory
+        const forceTar = kind === 'copyTar'
+        if (forceTar) { kind = 'copy' }
+        const run = () => this.runBatch(p, kind, access, directory, names, selected, other, target, destination, forceTar ? tarOutput : undefined)
+        if (this.job) {
+            this.queuedCopies.push({ label: names.join(', ') + (forceTar ? ' (tar)' : '') + ' → ' + this.connectionName(other) + ':' + destination, run })
+            return
+        }
+        await this.runQueue(run)
+    }
+
+    private async runQueue (run: () => Promise<void>): Promise<void> {
+        await run()
+        while (this.queuedCopies.length && !this.transferError) {
+            await this.queuedCopies.shift()!.run()
+        }
+        if (this.transferError) {
+            this.waitingNames.push(...this.queuedCopies.splice(0).map(item => item.label))
+        }
+        this.view.detectChanges()
+    }
+
+    private async runBatch (p: Panel, kind: string, access: FileAccess, directory: string, names: string[],
+        selected: SFTPFile[], other: Panel, target: FileAccess | undefined, destination: string, tarOutput?: TarOutput): Promise<void> {
+        const index = this.panels.indexOf(p)
         const total = selected.some(file => file.isDirectory) ? undefined : selected.reduce((sum, file) => sum + file.size, 0)
         this.startTransfer(kind === 'download' ? t('downloadingSelection', { count: names.length }) : t('preparingTransfer'), total)
-        this.batchBrowsing = kind !== 'move' && selected.every(file => !file.isDirectory)
+        this.batchBrowsing = kind !== 'move'
+        this.canPause = this.batchBrowsing
+        const sourceName = this.connectionName(p)
+        const targetName = kind === 'download' ? t('myComputer') : this.connectionName(other)
+        const route = routeLabel(p.profileId ? sourceName : '', directory) + ' → ' +
+            routeLabel(kind !== 'download' && other.profileId ? targetName : '', destination)
+        this.batchTitle = route + (tarOutput ? ' (tar)' : '')
+        this.batchTotal = names.length
+        this.batchFolders = names.length === 1 && !!selected[0]?.isDirectory
+        const pending = new Set(names)
+        const complete = (name: string) => {
+            pending.delete(name)
+            if (!this.batchFolders || this.expectedBytes === undefined) { this.batchFinished++ }
+        }
+        const sourceId = p.profileId, targetId = other.profileId
         this.waitingNames = names.slice()
         this.view.detectChanges()
         let skipped = 0
@@ -1550,23 +1876,40 @@ export class BridgeTab extends BaseTabComponent {
         const reserved = new Set(names)
         const limit = this.parallelLimit
         let failure: Error | undefined
-        let refreshes = Promise.resolve()
+        let dirty = false
+        let nextRefresh = 0
+        let refreshing: Promise<void> | undefined
+        const written = () => {
+            if (!target) { return }
+            this.invalidateDestination(target, destination)
+            dirty = true
+            if (other.sftp === target && other.directory === destination && !refreshing && Date.now() >= nextRefresh) {
+                dirty = false
+                nextRefresh = Date.now() + 300
+                refreshing = this.refresh(other).finally(() => { refreshing = undefined })
+            }
+        }
         try {
+            if (!target) { throw new Error(t('connectionClosed')) }
+            const entries = new Map((await target.readdir(destination)).map(entry => [entry.name, entry]))
+            const byName = new Map(selected.map(file => [file.name, file]))
             for (const name of names) {
                 // Встроенный Zone.js в Tabby перебирает задачи по длине массива.
                 if (active.size >= limit) { await Promise.race([...active]) }
+                if (this.clock.paused) { await this.waitForResume() }
                 if (failure) { throw failure }
-                const file = selected.find(f => f.name === name)
+                const file = byName.get(name)
                 if (!file || !copyable(file)) { throw new Error(t('unsupportedItem') + name) }
                 if (file.isDirectory) {
                     await Promise.all([...active])
                     if (failure) { throw failure }
                 }
-                const check = () => { this.checkTransfer(); if (p.sftp !== access || (!this.batchBrowsing && directory !== p.directory)) { throw new Error(t('connectionClosed')) } }
+                const check = () => { this.checkTransfer(); if (p.sftp !== access || (kind !== 'download' && other.sftp !== target) || index < 0) { throw new Error(t('connectionClosed')) } }
                 check()
-                if (!target) { throw new Error(t('connectionClosed')) }
-                const entries: SFTPFile[] = await target.readdir(destination)
-                const existing = entries.find(f => f.name === name)
+                const keepTar = file.isDirectory && (tarOutput === 'archive' || tarOutput === 'both')
+                const extract = !keepTar || tarOutput !== 'archive'
+                const folderConflict = extract && entries.get(name)
+                const existing = folderConflict || (keepTar && entries.get(name + '.tar'))
                 let output = name
                 let replace: ((from: string, to: string) => Promise<void>) | undefined
                 const sourceSession = p.tab?.sshSession
@@ -1579,27 +1922,49 @@ export class BridgeTab extends BaseTabComponent {
                     throw new Error(t('sourceAndDestinationFoldersAreNested'))
                 }
                 if (existing) {
-                    const samePath = sameHost && sourcePath === targetPath
-                    const canReplace = !samePath && file.isDirectory === existing.isDirectory && copyable(existing)
+                    const samePath = sameHost && sourcePath === child(destination, existing.name)
+                    const canReplace = !samePath && copyable(existing) && (keepTar
+                        ? !folderConflict && !existing.isDirectory
+                        : file.isDirectory === existing.isDirectory)
                     check()
-                    const choice = this.choices.get(canReplace) ?? await new Promise<string>(resolve => {
-                        this.conflict = { path: child(destination, name), canReplace, directory: file.isDirectory && existing.isDirectory, all: false, resolve }
-                        this.view.detectChanges()
-                    })
-                    this.conflict = undefined
+                    const conflictKind: ConflictKind = !canReplace ? 'incompatible' : keepTar ? 'archive' : file.isDirectory ? 'folder' : 'file'
+                    const taken = (value: string) => reserved.has(value) || entries.has(value)
+                    const nextName = alternativeName(name, file.isDirectory, candidate =>
+                        (extract && taken(candidate)) || (keepTar && taken(candidate + '.tar')))
+                    const alternative = !keepTar ? nextName : (extract ? nextName + ' + ' : '') + nextName + '.tar'
+                    const path = child(destination, existing.name)
+                    const current = async (side: FileAccess, folder: string, item: SFTPFile) => {
+                        const live = side.stat ? await side.stat(child(folder, item.name))
+                            : (await side.readdir(folder)).find(f => f.name === item.name)
+                        if (!live || !copyable(live) || live.isDirectory) { throw new Error(t('sourceChanged')) }
+                        return live
+                    }
+                    const sourceFile = conflictKind === 'file' && !this.choices.has('file')
+                        ? await current(access, directory, file) : file
+                    check()
+                    const policy = await this.askConflict({
+                        path, kind: conflictKind, canReplace, alternative, file: sourceFile, existing,
+                        source: this.connectionName(p) + ' · ' + sourcePath,
+                        destination: (kind === 'download' ? t('myComputer') : this.connectionName(other)) + ' · ' + path,
+                    }, p)
+                    check()
+                    const choice = policy === 'newer' || policy === 'differentSize'
+                        ? evaluatePolicy(policy, await current(access, directory, file), await current(target, destination, existing))
+                        : policy
                     check()
                     if (choice === 'cancel') { this.job?.abort(); throw new Error(t('transferCanceled')) }
                     if (choice === 'skip') {
                         if (this.expectedBytes !== undefined) { this.expectedBytes -= file.size }
                         this.waitingNames.shift()
                         this.rows.unshift({ name, route: destination, size: file.size, bytes: 0, state: t('skippedItem') })
+                        complete(name)
                         skipped++
                         continue
                     }
                     if (choice === 'rename') {
-                        let suffix = 2
-                        do { output = name + ' (' + suffix++ + ')' } while (reserved.has(output) || entries.some(f => f.name === output))
-                        reserved.add(output)
+                        output = nextName
+                        if (extract) { reserved.add(output) }
+                        if (keepTar) { reserved.add(output + '.tar') }
                     } else if (choice === 'replace' && canReplace) {
                         const client = other.tab?.sshSession?.ssh
                         replace = target === localFiles ? renameLocal : async (from, to) => {
@@ -1610,13 +1975,23 @@ export class BridgeTab extends BaseTabComponent {
                 }
                 check()
                 this.waitingNames.shift()
+                if (kind === 'move' && !replace && access === localFiles && target === localFiles &&
+                    await moveLocalExclusive(sourcePath, child(destination, output))) {
+                    this.rows.unshift({ name, route: sourcePath + ' → ' + child(destination, output),
+                        size: 0, bytes: 0, state: t('done'), finished: this.finishTime() })
+                    completed++
+                    complete(name)
+                    written()
+                    continue
+                }
                 if (!file.isDirectory && kind !== 'move') {
-                    const row: (typeof this.rows)[number] = { name, route: this.connectionName(p) + ':' + sourcePath + ' → ' + child(destination, output),
+                    const row: TransferRow = { name, route: sourceName + ':' + sourcePath + ' → ' + targetName + ':' + child(destination, output),
                         size: file.size, bytes: 0, state: t('transferring') }
                     this.rows.unshift(row)
                     this.view.detectChanges()
                     const options = {
-                        snapshot: true, adjustSize: this.adjustSize, replace,
+                        wait: this.waitForResume,
+                        snapshot: true, destinationChecked: true, signal: this.job!.signal, adjustSize: this.adjustSize, replace,
                         resized: (size: number) => { row.size = size },
                         begin: (_: string, size: number) => { row.size = size },
                         restored: (bytes: number) => { row.bytes += bytes; this.restoredBytes += bytes; this.transferredBytes += bytes },
@@ -1631,17 +2006,12 @@ export class BridgeTab extends BaseTabComponent {
                             check()
                             if (kind !== 'download' && other.sftp !== target) { throw new Error(t('connectionClosed')) }
                         }, undefined, options)
-                    const task = transfer.then(async () => {
+                    const task = transfer.then(() => {
                         row.state = t('done')
                         row.finished = this.finishTime()
                         completed++
-                        if (other.sftp === target && other.directory === destination) {
-                            other.listings.clear()
-                            refreshes = refreshes.then(async () => {
-                                if (other.directory === destination && other.sftp === target) { await this.refresh(other) }
-                            })
-                            await refreshes
-                        }
+                        complete(name)
+                        written()
                     }).catch(error => {
                         row.state = this.job?.signal.aborted ? t('canceled') : t('error')
                         failure ??= new Error(name + ' · ' + String(error) + (this.downloads.has(key) ? ' · ' + t('retryDownload') : ''))
@@ -1650,11 +2020,12 @@ export class BridgeTab extends BaseTabComponent {
                     continue
                 }
                 if (kind === 'download') {
-                    await copyEntry(access, directory, file, localFiles, destination, output, check, undefined, { snapshot: true, adjustSize: this.adjustSize, progress: this.recordBytes, begin: (n, size, from, to) => this.beginRow(n, size, this.connectionName(p) + ':' + from + ' → ' + to), replace })
+                    await copyEntry(access, directory, file, localFiles, destination, output, check, undefined, { snapshot: true, adjustSize: this.adjustSize, ...this.folderProgress(p), replace })
+                    written()
                 } else {
                     const snapshot = kind === 'move' ? await inventory(access,directory,[file],check) : []
-                    p.selected = name
-                    if (await this.copySelected(index, output, undefined, replace, kind !== 'move') === undefined) { throw new Error(this.transferStatus) }
+                    check()
+                    if (await this.copySelected(index, output, tarOutput ? true : undefined, replace, kind !== 'move', { file, directory, destination, tarOutput }) === undefined) { throw new Error(this.transferStatus) }
                     if (kind === 'move') {
                         check()
                         const live = (await access.readdir(directory)).find(entry => entry.name === name)
@@ -1664,17 +2035,46 @@ export class BridgeTab extends BaseTabComponent {
                             [path,file.mode,file.size,+file.modified]).sort((a,b) => String(a[0]).localeCompare(String(b[0]))))
                         if (signature(snapshot) !== signature(current)) { throw new Error(t('sourceChangedCopyRetained')) }
                         check()
-                        await this.removeSnapshot(access, snapshot)
+                        this.transferStatus = t('verifyingMove', { name })
+                        this.view.detectChanges()
+                        await removeCopiedTree(access, target, snapshot, child(destination, output), check)
                     }
                 }
                 this.finishRows(t('done'))
+                complete(name)
                 completed++
             }
             await Promise.all([...active])
             if (failure) { throw failure }
             this.transferStatus = this.completedStatus((kind === 'download' ? t('downloadedToDownloads') : t('processed')) + completed + (skipped ? t('skipped') + skipped : ''))
-        } catch (error) { await Promise.all([...active]); this.finishRows(this.job?.signal.aborted ? t('canceled') : t('error')); this.transferError = this.transferStatus = t('processedCount', {completed, total: names.length}) + '. ' + (error instanceof Error ? error.message : String(error)) }
+        } catch (error) {
+            this.clock.play()
+            await Promise.all([...active])
+            this.finishRows(this.job?.signal.aborted ? t('canceled') : t('error'))
+            this.transferError = this.transferStatus = t('processedCount', {completed, total: names.length}) + '. ' +
+                (error instanceof Error ? error.message : String(error))
+            if (kind !== 'move' && pending.size) {
+                this.retry = async () => {
+                    if (this.locked) { return }
+                    if (this.panels[index] !== p || p.profileId !== sourceId || !p.sftp || p.directory !== directory ||
+                        (kind !== 'download' && (this.panels[1 - index] !== other || other.profileId !== targetId ||
+                        !other.sftp || other.directory !== destination))) {
+                        this.transferError = this.transferStatus = t('returnToRoute', { route })
+                        return
+                    }
+                    const retryTarget = kind === 'download' ? localFiles : other.sftp
+                    const retrySource = p.sftp
+                    await this.runQueue(() => this.runBatch(p, kind, retrySource, directory, [...pending],
+                        selected.filter(file => pending.has(file.name)), other, retryTarget, destination, tarOutput))
+                }
+            }
+        }
         finally {
+            await refreshing
+            if (dirty && target) {
+                this.invalidateDestination(target, destination)
+                if (other.sftp === target && other.directory === destination) { await this.refresh(other) }
+            }
             if (kind === 'move') { p.listings.clear(); await this.refresh(p) }
             this.batchBrowsing = false
             this.working = false
@@ -1684,16 +2084,19 @@ export class BridgeTab extends BaseTabComponent {
     }
 
     private endpoint (panel: Panel) {
+        if (panel.sftp === localFiles) { return null }
         const session = panel.tab?.sshSession
         if (!session?.open) { throw new Error(t('sshConnectionClosed')) }
         return session.ssh
     }
 
-    async copySelected (index: number, name?: string, archiveOverride?: boolean, replace?: (from: string, to: string) => Promise<void>, snapshot = true): Promise<number | undefined> {
+    async copySelected (index: number, name?: string, archiveOverride?: boolean, replace?: (from: string, to: string) => Promise<void>, snapshot = true, batch?: { file: SFTPFile, directory: string, destination: string, tarOutput?: TarOutput }): Promise<number | undefined> {
         const source = this.panels[index]
         const target = this.panels[1 - index]
-        const file = source.files.find(entry => entry.name === source.selected)
+        const file = batch?.file ?? source.files.find(entry => entry.name === source.selected)
         if (this.copying || !source.sftp || !target.sftp || !file) { return }
+        const directory = batch?.directory ?? source.directory
+        const destination = batch?.destination ?? target.directory
         const ownJob = !this.job
         if (ownJob) { this.startTransfer(t('copying'), file.isDirectory ? undefined : file.size) }
         this.copying = true
@@ -1706,35 +2109,85 @@ export class BridgeTab extends BaseTabComponent {
         }
         try {
             const remotePair = Boolean(source.profileId && target.profileId)
-            const mode = !remotePair ? 'sftp' : archiveOverride === undefined ? this.mode : (archiveOverride ? 'tar' : 'sftp')
-            const plan = file.isDirectory && mode === 'auto'
-                ? await inspectTree(from, source.directory, file, target.directory, name ?? file.name, check, !replace)
+            const preferred = archiveOverride === undefined ? this.mode : (archiveOverride ? 'tar' : 'sftp')
+            const plan = file.isDirectory && preferred === 'auto'
+                ? await inspectTree(from, directory, file, destination, name ?? file.name, check, true)
                 : undefined
             check()
-            const archive = !replace && file.isDirectory && (mode === 'tar' || (plan !== undefined && preferArchive(plan)))
-            const method = archive ? 'tar' : 'SFTP'
-            this.transferStatus = t('copyingVia') + method
+            const tarOutput = batch?.tarOutput ?? 'folder'
+            const archive = file.isDirectory && (preferred === 'tar' || (plan && (plan.hasLinks || (remotePair && preferArchive(plan)))))
+            this.transferStatus = archive ? t('copyingVia') + 'tar'
+                : from === localFiles && to === localFiles ? t('copying') : t('copyingVia') + 'SFTP'
             let bytes: number
             if (archive) {
-                this.beginRow(file.name + ' (tar)', 0, this.connectionName(source) + ' → ' + this.connectionName(target))
-                if (!this.isDirectory(source)) { throw new Error(t('chooseAFolder')) }
+                if (this.batchTitle && !this.batchTitle.endsWith(' (tar)')) { this.batchTitle += ' (tar)' }
                 const output = name ?? file.name
-                if (!output || output === '.' || output === '..' || output.includes('/')) { throw new Error(t('invalidName')) }
-                if ((await to.readdir(target.directory)).some(f => f.name === output)) { throw new Error(t('destinationAlreadyExists')) }
+                const finalPath = child(destination, output)
+                const archivePath = tarOutput === 'folder' ? '' : finalPath + '.tar'
+                const title = tarOutput === 'folder' ? output + ' (tar)' : tarOutput === 'both' ? output + ' + ' + output + '.tar' : output + '.tar'
+                this.beginRow(title, 0, this.connectionName(source) + ':' + child(directory, file.name) + ' → ' + this.connectionName(target) + ':' + destination)
+                const merge = tarOutput === 'folder' && replace
+                const verifyDestination = async () => {
+                    const listing = await to.readdir(destination)
+                    const folder = listing.find(f => f.name === output)
+                    if (merge && (!folder?.isDirectory || folder.isSymlink)) { throw new Error(t('destinationIsNotAFolder') + finalPath) }
+                    if ((!merge && tarOutput !== 'archive' && folder) ||
+                        (archivePath && !replace && listing.some(f => f.name === output + '.tar'))) {
+                        throw new Error(t('destinationAlreadyExists'))
+                    }
+                }
+                await verifyDestination()
                 const token = '.felwood-bridge-' + crypto.randomUUID()
-                const staging = target.directory + '/' + token
+                const staging = child(destination, token)
+                const partial = archivePath ? child(staging, 'archive.tar') : ''
+                let saved = false
                 const endpoints = [this.endpoint(source), this.endpoint(target)]
                 const controller = this.job!
                 const subscriptions = [from, to].map(session => session.closed$?.subscribe(() => controller.abort()))
                 try {
                     await to.mkdir(staging)
                     try {
-                        bytes = await transferArchive(endpoints[0], endpoints[1], source.directory + '/' + file.name,
-                            staging, token, controller.signal, this.recordBytes)
+                        bytes = await transferArchive(endpoints[0], endpoints[1], child(directory, file.name),
+                            staging, token, controller.signal, this.recordBytes, partial, this.waitForResume)
                         check()
-                        await to.rename(staging, target.directory + '/' + output)
+                        if (archivePath) {
+                            const written = (await to.readdir(staging)).find(f => f.name === 'archive.tar')
+                            if (!written || written.size !== bytes || !copyable(written) || written.isDirectory) {
+                                throw new Error(t('tarSaveFailed'))
+                            }
+                            check()
+                            if (replace) { await replace(partial, archivePath) }
+                            else { await to.rename(partial, archivePath) }
+                            saved = true
+                            if (tarOutput === 'both') {
+                                this.canPause = false
+                                this.transferStatus = t('extracting')
+                                this.view.detectChanges()
+                                await extractSavedArchive(endpoints[1], archivePath, staging, controller.signal)
+                                this.canPause = this.batchBrowsing
+                                check()
+                            }
+                        }
+                        if (tarOutput === 'archive') {
+                            await to.rmdir(staging)
+                        } else if (merge) {
+                            await verifyDestination()
+                            await mergeStagedArchive(to, staging, finalPath, merge, check)
+                        } else if (to === localFiles) {
+                            if ((await to.readdir(destination)).some(entry => entry.name === output)) {
+                                throw new Error(t('destinationAlreadyExists'))
+                            }
+                            await renameLocal(staging, finalPath)
+                        } else { await to.rename(staging, finalPath) }
                     } catch (error) {
-                        const message = error instanceof Error ? error.message : String(error)
+                        let message = error instanceof Error ? error.message : String(error)
+                        if (saved) {
+                            message += ' · ' + t('tarSaved', { path: archivePath })
+                            target.listings.clear()
+                            if (target.sftp === to && target.directory === destination) { await this.refresh(target) }
+                        } else if (partial) {
+                            await to.unlink(partial).catch(() => {})
+                        }
                         try { await to.rmdir(staging) } catch { throw new Error(message + t('workingFolderAtDestination') + staging) }
                         throw new Error(message)
                     }
@@ -1742,11 +2195,15 @@ export class BridgeTab extends BaseTabComponent {
                     subscriptions.forEach(subscription => subscription?.unsubscribe())
                 }
             } else {
-                bytes = await copyEntry(from, source.directory, file, to, target.directory, name ?? file.name, check, plan, { snapshot, adjustSize: this.adjustSize, progress: this.recordBytes, begin: (n, size, from, to) => this.beginRow(n, size, this.connectionName(source) + ':' + from + ' → ' + this.connectionName(target) + ':' + to), replace })
+                bytes = await copyEntry(from, directory, file, to, destination, name ?? file.name, check, plan, { snapshot, preserveMode: !snapshot, adjustSize: this.adjustSize, replace,
+                    ...(file.isDirectory ? this.folderProgress(source, target) : { progress: this.recordBytes,
+                        begin: (n, size, from, to) => this.beginRow(n, size, this.connectionName(source) + ':' + from + ' → ' + this.connectionName(target) + ':' + to) }),
+                 })
             }
             this.transferStatus = (archive ? t('archiveBytesTransferred') : (remotePair ? t('bytesCopiedViaSftp') : t('bytesCopied'))) + bytes
-            target.listings.clear()
-            if (target.sftp === to) { await this.refresh(target); this.view.detectChanges() }
+            this.invalidateDestination(to, destination)
+            if (file.isDirectory) { target.listings.clear() }
+            if (target.sftp === to && target.directory === destination) { await this.refresh(target); this.view.detectChanges() }
             if (ownJob) { this.transferStatus = this.completedStatus(this.transferStatus) }
             return bytes
         } catch (error) {
@@ -1799,7 +2256,7 @@ class BridgeButton extends ToolbarButtonProvider {
 }
 
 @NgModule({
-    imports: [CommonModule], declarations: [BridgeTab],
+    imports: [CommonModule], declarations: [BridgeTab, FilePartsPipe],
     providers: [
         { provide: ToolbarButtonProvider, useClass: BridgeButton, multi: true },
         { provide: TabRecoveryProvider, useClass: BridgeRecovery, multi: true },

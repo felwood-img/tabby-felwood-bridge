@@ -25,7 +25,7 @@ async function copyFile(source, directory, file, target, destination, name, chec
     const targetPath = child(destination, name);
     const size = file.size;
     options.begin?.(file.name, size, sourcePath, targetPath);
-    if (!options.replace && (await target.readdir(destination)).some(entry => entry.name === name)) {
+    if (!options.destinationChecked && !options.replace && (await target.readdir(destination)).some(entry => entry.name === name)) {
         throw new Error((0, language_1.t)('destinationFileAlreadyExists'));
     }
     const staging = child(destination, '.felwood-bridge-' + crypto.randomUUID());
@@ -40,6 +40,9 @@ async function copyFile(source, directory, file, target, destination, name, chec
             partialCreated = true;
             try {
                 while (!options.snapshot || written < size) {
+                    if (options.wait) {
+                        await options.wait();
+                    }
                     checkConnection();
                     const block = await input.read();
                     if (!block.length) {
@@ -59,11 +62,13 @@ async function copyFile(source, directory, file, target, destination, name, chec
             await input.close();
         }
         if (written !== size) {
-            if (!options.snapshot) {
-                throw new Error((0, language_1.t)('sourceFileSizeChanged'));
-            }
-            options.adjustSize?.(written - size);
-            options.resized?.(written);
+            throw new Error((0, language_1.t)('sourceFileSizeChanged'));
+        }
+        if (options.wait) {
+            await options.wait();
+        }
+        if (options.preserveMode) {
+            await target.chmod(partial, file.mode & 0o777);
         }
         checkConnection();
         if (options.replace) {
@@ -89,6 +94,7 @@ async function inspectTree(source, directory, file, destination, name, checkConn
     const pending = [{ from: root, to: output }];
     let hasLinks = false;
     const directories = [];
+    const modes = new Map([[output, file.mode]]);
     const files = [];
     while (pending.length) {
         checkConnection();
@@ -106,14 +112,16 @@ async function inspectTree(source, directory, file, destination, name, checkConn
                 throw new Error((0, language_1.t)('unsupportedType') + entry.name);
             }
             if (entry.isDirectory) {
-                pending.push({ from: child(current.from, entry.name), to: child(current.to, entry.name) });
+                const to = child(current.to, entry.name);
+                modes.set(to, entry.mode);
+                pending.push({ from: child(current.from, entry.name), to });
             }
             else {
                 files.push({ ...current, entry });
             }
         }
     }
-    return { directories, files, hasLinks };
+    return { directories, files, hasLinks, modes };
 }
 exports.inspectTree = inspectTree;
 function preferArchive(tree) {
@@ -125,7 +133,8 @@ exports.preferArchive = preferArchive;
 async function copyEntry(source, directory, file, target, destination, name, checkConnection, plan, options = {}) {
     if (!file.isDirectory) {
         if (options.snapshot) {
-            const current = (await source.readdir(directory)).find(entry => entry.name === file.name);
+            const current = source.stat ? await source.stat(child(directory, file.name))
+                : (await source.readdir(directory)).find(entry => entry.name === file.name);
             if (!current || current.isDirectory || !copyable(current)) {
                 throw new Error((0, language_1.t)('sourceChanged'));
             }
@@ -134,28 +143,76 @@ async function copyEntry(source, directory, file, target, destination, name, che
         }
         return copyFile(source, directory, file, target, destination, name, checkConnection, options);
     }
-    const { directories, files } = plan ?? await inspectTree(source, directory, file, destination, name, checkConnection);
+    const { directories, files, modes } = plan ?? await inspectTree(source, directory, file, destination, name, checkConnection);
+    options.planned?.(files.length, files.reduce((total, item) => total + item.entry.size, 0));
+    // Новые каталоги пусты. При слиянии читаем каждый существующий каталог один раз.
+    const listings = new Map();
+    const created = [];
+    if (options.replace) {
+        listings.set(destination, new Map((await target.readdir(destination)).map(f => [f.name, f])));
+    }
     for (const path of directories) {
+        if (options.wait) {
+            await options.wait();
+        }
         checkConnection();
         if (options.replace) {
             const slash = path.lastIndexOf('/');
-            const entry = (await target.readdir(path.slice(0, slash) || '/')).find(f => f.name === path.slice(slash + 1));
+            const entry = listings.get(path.slice(0, slash) || '/')?.get(path.slice(slash + 1));
             if (entry) {
                 if (!entry.isDirectory || entry.isSymlink) {
                     throw new Error((0, language_1.t)('destinationIsNotAFolder') + path);
                 }
+                listings.set(path, new Map((await target.readdir(path)).map(f => [f.name, f])));
                 continue;
             }
         }
         await target.mkdir(path);
+        created.push(path);
     }
     let total = 0;
-    for (const item of files) {
-        const existing = options.replace && (await target.readdir(item.to)).find(f => f.name === item.entry.name);
-        if (existing && (existing.isDirectory || !copyable(existing))) {
-            throw new Error((0, language_1.t)('incompatibleType') + item.entry.name);
+    let next = 0;
+    let failed = false;
+    async function worker() {
+        while (!failed && next < files.length) {
+            const item = files[next++];
+            let tracker;
+            try {
+                checkConnection();
+                const existing = listings.get(item.to)?.get(item.entry.name);
+                if (existing && (existing.isDirectory || !copyable(existing))) {
+                    throw new Error((0, language_1.t)('incompatibleType') + item.entry.name);
+                }
+                tracker = options.trackFile?.(item.entry, child(item.from, item.entry.name), child(item.to, item.entry.name));
+                const bytes = await copyFile(source, item.from, item.entry, target, item.to, item.entry.name, checkConnection, {
+                    ...options,
+                    destinationChecked: true,
+                    progress: tracker?.progress ?? options.progress,
+                    resized: tracker?.resized ?? options.resized,
+                    replace: existing ? options.replace : undefined,
+                });
+                total += bytes;
+                tracker?.finish(true);
+            }
+            catch (error) {
+                failed = true;
+                tracker?.finish(false);
+                throw error;
+            }
         }
-        total += await copyFile(source, item.from, item.entry, target, item.to, item.entry.name, checkConnection, { ...options, replace: existing ? options.replace : undefined });
+    }
+    const count = Math.min(files.length, Math.max(1, options.parallelLimit ?? 1));
+    const results = await Promise.allSettled(Array.from({ length: count }, worker));
+    for (const result of results) {
+        if (result.status === 'rejected') {
+            throw result.reason;
+        }
+    }
+    if (options.preserveMode) {
+        for (const path of created.reverse()) {
+            checkConnection();
+            await target.chmod(path, modes.get(path) & 0o777);
+        }
     }
     return total;
 }

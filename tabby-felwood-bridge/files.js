@@ -1,6 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.inventory = exports.orderFiles = exports.permissions = exports.formatSize = exports.columns = void 0;
+exports.DirectoryComparison = exports.inventory = exports.orderFiles = exports.permissions = exports.formatSize = exports.columns = void 0;
 const language_1 = require("./language");
 const copy_1 = require("./copy");
 exports.columns = [
@@ -68,3 +68,26 @@ async function inventory(access, directory, entries, check) {
     return result;
 }
 exports.inventory = inventory;
+// Сравнение только двух открытых каталогов, без сетевых запросов и обхода вложенных папок.
+class DirectoryComparison {
+    constructor() {
+        this.byName = new Map();
+    }
+    difference(file, opposite) {
+        if (opposite !== this.listing) {
+            this.listing = opposite;
+            this.byName = new Map(opposite.map(other => [other.name, other]));
+        }
+        const match = this.byName.get(file.name);
+        if (!match) {
+            return 'missing';
+        }
+        if (file.isDirectory !== match.isDirectory || file.isSymlink !== match.isSymlink ||
+            (!file.isDirectory && (file.size !== match.size ||
+                Math.floor(+file.modified / 1000) !== Math.floor(+match.modified / 1000)))) {
+            return 'different';
+        }
+        return;
+    }
+}
+exports.DirectoryComparison = DirectoryComparison;
