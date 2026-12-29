@@ -1,10 +1,13 @@
 {
   "name": "tabby-felwood-bridge",
-  "version": "0.3.0",
-  "description": "Two-pane SFTP file manager for Tabby on macOS. Stream server-to-server transfers, copy files in parallel, and edit remote files locally.",
+  "version": "0.4.0",
+  "description": "Two-pane SFTP file manager for Tabby on macOS. Copy files between SSH servers through your Mac. · Двухпанельный SFTP-менеджер для Tabby на macOS. Копируйте файлы между SSH-серверами через Mac.",
   "author": "Felwood Bridge",
   "keywords": [
-    "tabby-plugin"
+    "tabby-plugin",
+    "sftp",
+    "ssh",
+    "file-manager"
   ],
   "main": "index.js",
   "homepage": "https://github.com/felwood-img/tabby-felwood-bridge#readme",
